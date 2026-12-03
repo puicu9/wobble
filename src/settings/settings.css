@@ -1,0 +1,105 @@
+/* 설정 창 전용: 배치, 미리보기 영역 */
+.layout {
+  display: flex;
+  gap: 16px;
+  padding: 16px;
+}
+
+.preview {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+/* 미리보기 영역 (체크무늬 배경은 공통 .checkerboard 사용) */
+.preview-cursor {
+  width: 256px;
+  height: 256px;
+  border-radius: 12px;
+  overflow: hidden;
+}
+
+/* 이모지 프리셋 선택 */
+.emoji-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.emoji-grid button {
+  font-size: 22px;
+  line-height: 1;
+  padding: 6px;
+}
+
+/* 캐릭터 순환 목록 (표시 전용 썸네일) */
+.character-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.character-grid img {
+  width: 36px;
+  height: 36px;
+}
+
+/* 앱 탭 영역 (커서 탭 .layout과 같은 여백) */
+.app-tab {
+  padding: 16px;
+}
+
+/* 앱 아이콘 선택 (썸네일 카드) */
+.icon-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr); /* 균등 4칸: 이름 길이와 무관하게 아이콘 간격 일정 */
+  gap: 10px;
+}
+
+.icon-grid label {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  text-align: center; /* 긴 이름 줄바꿈 시 가운데 정렬 */
+  cursor: pointer;
+}
+
+.icon-grid input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.icon-grid img {
+  width: 56px;
+  height: 56px;
+  border-radius: 14px;
+  outline: 2px solid transparent;
+  outline-offset: 2px;
+}
+
+.icon-grid input:checked + img {
+  outline-color: var(--accent);
+}
+
+.icon-grid input:focus-visible + img {
+  outline-color: var(--muted);
+}
+
+.hint {
+  margin: 0;
+  width: 256px;
+  color: var(--muted);
+  font-size: 12px;
+  text-align: center;
+}
+
+.panel {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}

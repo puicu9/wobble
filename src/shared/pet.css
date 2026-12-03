@@ -1,0 +1,411 @@
+/* 펫 표시 공통: 펫 창과 설정 미리보기에서 함께 사용 */
+/* data-state(idle | walk | sit | sleep | run | dash | cheer)와 data-facing(-1 | 1)은 스크립트에서 지정 */
+.pet {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  /* Zzz 글자 크기를 펫 크기에 맞추기 위함 */
+  container-type: size;
+}
+
+/* 바깥 svg에만 적용 (안쪽 요소까지 반전되면 머리가 꼬리 쪽으로 밀려남) */
+.pet > svg {
+  width: 100%;
+  height: auto;
+  aspect-ratio: 1;
+  overflow: visible;
+}
+
+/* 기본 그림은 오른쪽을 바라보므로 왼쪽으로 갈 때 좌우 반전 */
+.pet[data-facing="-1"] > svg {
+  transform: scaleX(-1);
+}
+
+/* 각 파츠는 자기 영역 기준으로 회전·이동 */
+.pet-figure,
+.pet-leg,
+.pet-tail,
+.pet-head,
+.pet-eyes-blink {
+  transform-box: fill-box;
+}
+
+.pet-figure {
+  transform-origin: bottom center;
+}
+
+.pet-leg {
+  transform-origin: top center;
+}
+
+.pet-tail {
+  transform-origin: right bottom;
+}
+
+.pet-head {
+  transform-origin: bottom center;
+}
+
+.pet-eyes-blink {
+  transform-origin: center;
+}
+
+/* 대기: 숨쉬기 + 꼬리 천천히 흔들기 + 고개 살짝 갸웃 + 가끔 눈 깜빡임 */
+.pet[data-state="idle"] .pet-figure {
+  animation: pet-breathe 2.4s ease-in-out infinite;
+}
+
+.pet[data-state="idle"] .pet-tail {
+  animation: pet-wag 1.6s ease-in-out infinite alternate;
+}
+
+.pet[data-state="idle"] .pet-head {
+  animation: pet-tilt 5s ease-in-out infinite;
+}
+
+.pet[data-state="idle"] .pet-eyes-blink {
+  animation: pet-blink 4.2s ease-in-out infinite;
+}
+
+/* 걷기: 몸 통통 + 대각선 다리 엇갈려 흔들기 + 꼬리 빠르게 */
+.pet[data-state="walk"] .pet-figure {
+  animation: pet-bob 0.4s ease-in-out infinite;
+}
+
+.pet[data-state="walk"] .pet-leg-a {
+  animation: pet-swing 0.4s ease-in-out infinite alternate;
+}
+
+.pet[data-state="walk"] .pet-leg-b {
+  animation: pet-swing 0.4s ease-in-out infinite alternate-reverse;
+}
+
+.pet[data-state="walk"] .pet-tail {
+  animation: pet-wag 0.4s ease-in-out infinite alternate;
+}
+
+/* 앉기·잠자기: 몸을 낮추고 다리를 접는다 (발끝은 바닥선 유지) */
+.pet[data-state="sit"] .pet-figure,
+.pet[data-state="sleep"] .pet-figure {
+  transform: translateY(6.5%);
+}
+
+.pet[data-state="sit"] .pet-leg,
+.pet[data-state="sleep"] .pet-leg {
+  transform: scaleY(0.55);
+}
+
+.pet[data-state="sit"] .pet-tail {
+  animation: pet-wag 2.4s ease-in-out infinite alternate;
+}
+
+/* 잠자기: 고개를 떨구고 Zzz 띄우기 */
+.pet[data-state="sleep"] .pet-head {
+  transform: rotate(9deg) translateY(5%);
+}
+
+.pet-zzz {
+  position: absolute;
+  top: 0;
+  right: 8%;
+  font: 700 16cqw/1 sans-serif;
+  color: #6b7a99;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.pet[data-facing="-1"] .pet-zzz {
+  right: auto;
+  left: 8%;
+}
+
+.pet[data-state="sleep"] .pet-zzz {
+  animation: pet-zzz 2.4s ease-in-out infinite;
+}
+
+/* 달리기: 걷기보다 빠르게 */
+.pet[data-state="run"] .pet-figure {
+  animation: pet-bob 0.2s ease-in-out infinite;
+}
+
+.pet[data-state="run"] .pet-leg-a {
+  animation: pet-swing 0.15s ease-in-out infinite alternate;
+}
+
+.pet[data-state="run"] .pet-leg-b {
+  animation: pet-swing 0.15s ease-in-out infinite alternate-reverse;
+}
+
+.pet[data-state="run"] .pet-tail {
+  animation: pet-wag 0.15s ease-in-out infinite alternate;
+}
+
+/* 전력 질주: 달리는 중 흔들면 다리·몸통을 더 빠르게 */
+.pet[data-state="dash"] .pet-figure {
+  animation: pet-bob 0.12s ease-in-out infinite;
+}
+
+.pet[data-state="dash"] .pet-leg-a {
+  animation: pet-swing 0.08s ease-in-out infinite alternate;
+}
+
+.pet[data-state="dash"] .pet-leg-b {
+  animation: pet-swing 0.08s ease-in-out infinite alternate-reverse;
+}
+
+.pet[data-state="dash"] .pet-tail {
+  animation: pet-wag 0.08s ease-in-out infinite alternate;
+}
+
+/* 환호: 제자리 점프 2회 (pet.rs CHEER_DURATION 1초와 맞춤) + 꼬리 붕붕 */
+.pet[data-state="cheer"] .pet-figure {
+  animation: pet-jump 0.5s ease-out 2;
+}
+
+.pet[data-state="cheer"] .pet-tail {
+  animation: pet-wag 0.12s ease-in-out infinite alternate;
+}
+
+/* 내 이미지 펫: 파츠가 없으므로 이미지 전체로 표현 (좌우 반전은 scale 속성으로 분리해 애니메이션 transform과 겹치지 않게) */
+.pet-image {
+  width: 100%;
+  aspect-ratio: 1;
+  object-fit: contain;
+  object-position: bottom;
+  transform-origin: bottom center;
+}
+
+.pet[data-facing="-1"] .pet-image {
+  scale: -1 1;
+}
+
+.pet[data-state="idle"] .pet-image {
+  animation: pet-breathe 2.4s ease-in-out infinite;
+}
+
+.pet[data-state="walk"] .pet-image {
+  animation: pet-bob 0.4s ease-in-out infinite;
+}
+
+.pet[data-state="run"] .pet-image {
+  animation: pet-bob 0.2s ease-in-out infinite;
+}
+
+.pet[data-state="dash"] .pet-image {
+  animation: pet-bob 0.12s ease-in-out infinite;
+}
+
+.pet[data-state="cheer"] .pet-image {
+  animation: pet-jump 0.5s ease-out 2;
+}
+
+.pet[data-state="sit"] .pet-image,
+.pet[data-state="sleep"] .pet-image {
+  transform: scale(1, 0.92);
+}
+
+.pet[data-state="sleep"] .pet-image {
+  filter: brightness(0.75);
+}
+
+/* 잡을 수 있음 / 잡는 중 커서 */
+.pet {
+  cursor: grab;
+}
+
+.pet[data-state="held"],
+.pet[data-state="dizzy"] {
+  cursor: grabbing;
+}
+
+/* 잡힘: 목덜미를 잡힌 듯 매달려 살랑, 다리는 축 늘어져 천천히 흔들림 */
+.pet[data-state="held"] .pet-figure,
+.pet[data-state="held"] .pet-image {
+  transform-origin: top center;
+  animation: pet-dangle 1.2s ease-in-out infinite;
+}
+
+.pet[data-state="held"] .pet-leg {
+  animation: pet-swing 0.9s ease-in-out infinite alternate;
+}
+
+/* 흔들림: 빠르게 휘청 + 다리·꼬리 버둥 */
+.pet[data-state="dizzy"] .pet-figure,
+.pet[data-state="dizzy"] .pet-image {
+  transform-origin: top center;
+  animation: pet-dizzy 0.18s ease-in-out infinite alternate;
+}
+
+.pet[data-state="dizzy"] .pet-leg,
+.pet[data-state="dizzy"] .pet-tail {
+  animation: pet-swing 0.12s ease-in-out infinite alternate;
+}
+
+/* 떨어지는 중: 몸을 살짝 늘리고 다리를 벌림 */
+.pet[data-state="fall"] .pet-figure,
+.pet[data-state="fall"] .pet-image {
+  transform: scale(0.95, 1.06);
+}
+
+.pet[data-state="fall"] .pet-leg-a {
+  transform: rotate(-30deg);
+}
+
+.pet[data-state="fall"] .pet-leg-b {
+  transform: rotate(30deg);
+}
+
+/* 착지: 납작하게 눌렸다 복원 (pet.rs LAND_DURATION 300ms와 맞춤) */
+.pet[data-state="land"] .pet-figure,
+.pet[data-state="land"] .pet-image {
+  animation: pet-land 0.3s ease-out;
+}
+
+/* 상태별 표정·이펙트 전환 (설정 카드 썸네일에서도 기본 표정만 보이도록 기본 숨김은 .pet 바깥에 적용) */
+.pet-expr-sleep,
+.pet-expr-happy,
+.pet-expr-dizzy,
+.pet-expr-held,
+.pet-fx-cheer,
+.pet-fx-dash {
+  display: none;
+}
+
+.pet[data-state="sleep"] .pet-expr-normal,
+.pet[data-state="cheer"] .pet-expr-normal,
+.pet[data-state="dizzy"] .pet-expr-normal,
+.pet[data-state="held"] .pet-mouth-normal,
+.pet[data-state="fall"] .pet-mouth-normal {
+  display: none;
+}
+
+.pet[data-state="sleep"] .pet-expr-sleep,
+.pet[data-state="cheer"] .pet-expr-happy,
+.pet[data-state="cheer"] .pet-fx-cheer,
+.pet[data-state="dizzy"] .pet-expr-dizzy,
+.pet[data-state="held"] .pet-expr-held,
+.pet[data-state="fall"] .pet-expr-held,
+.pet[data-state="dash"] .pet-fx-dash {
+  display: inline;
+}
+
+@keyframes pet-dangle {
+  0%,
+  100% {
+    transform: rotate(-6deg);
+  }
+  50% {
+    transform: rotate(6deg);
+  }
+}
+
+@keyframes pet-dizzy {
+  from {
+    transform: rotate(-14deg);
+  }
+  to {
+    transform: rotate(14deg);
+  }
+}
+
+@keyframes pet-land {
+  from {
+    transform: scale(1.18, 0.78);
+  }
+  to {
+    transform: scale(1, 1);
+  }
+}
+
+@keyframes pet-jump {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  40% {
+    transform: translateY(-16%) scale(1, 1.04);
+  }
+}
+
+@keyframes pet-zzz {
+  0% {
+    opacity: 0;
+    transform: translate(0, 20%) scale(0.8);
+  }
+  30% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: translate(20%, -30%) scale(1.1);
+  }
+}
+
+@keyframes pet-breathe {
+  0%,
+  100% {
+    transform: scale(1, 1);
+  }
+  50% {
+    transform: scale(1.02, 0.97);
+  }
+}
+
+@keyframes pet-bob {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-4%);
+  }
+}
+
+@keyframes pet-swing {
+  from {
+    transform: rotate(-20deg);
+  }
+  to {
+    transform: rotate(20deg);
+  }
+}
+
+@keyframes pet-wag {
+  from {
+    transform: rotate(-10deg);
+  }
+  to {
+    transform: rotate(12deg);
+  }
+}
+
+@keyframes pet-tilt {
+  0%,
+  80%,
+  100% {
+    transform: rotate(0);
+  }
+  88% {
+    transform: rotate(-6deg);
+  }
+}
+
+@keyframes pet-blink {
+  0%,
+  91%,
+  100% {
+    transform: scaleY(1);
+  }
+  95% {
+    transform: scaleY(0.08);
+  }
+}
+
+/* 모션 줄이기 설정을 켠 사용자에게는 애니메이션을 끈다 (이동은 유지) */
+@media (prefers-reduced-motion: reduce) {
+  .pet * {
+    animation: none !important;
+  }
+}

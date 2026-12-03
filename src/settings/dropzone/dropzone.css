@@ -1,0 +1,39 @@
+/* 파일을 끌고 들어왔을 때 창 전체를 덮는 드롭 안내 */
+.drop-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 10;
+  display: flex;
+  gap: 16px;
+  padding: 32px;
+  background: rgb(0 0 0 / 0.45);
+}
+
+.drop-target {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border: 3px dashed var(--muted);
+  border-radius: 16px;
+  background: var(--panel);
+  transition:
+    transform 120ms,
+    border-color 120ms;
+}
+
+.drop-target strong {
+  font-size: 18px;
+}
+
+.drop-target span {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.drop-target.active {
+  border-color: var(--accent);
+  transform: scale(1.02);
+}

@@ -1,0 +1,26 @@
+/* 클릭 물결 창: 클릭 지점에서 원이 퍼지며 사라진다 */
+.ripple {
+  --ripple-color: #ff9800;
+  position: fixed;
+  inset: 8px;
+  border: 4px solid var(--ripple-color);
+  border-radius: 50%;
+  box-sizing: border-box;
+  opacity: 0;
+}
+
+/* 끝나면 투명하게 남아 있음 (물결 창은 계속 표시되므로 forwards 유지) */
+.ripple.play {
+  animation: ripple-spread 450ms cubic-bezier(0.2, 0.6, 0.3, 1) forwards;
+}
+
+@keyframes ripple-spread {
+  from {
+    transform: scale(0.15);
+    opacity: 0.9;
+  }
+  to {
+    transform: scale(1);
+    opacity: 0;
+  }
+}

@@ -1,0 +1,38 @@
+/* 공통 테마: 색상 변수, 다크 모드, 기본 글꼴 */
+:root {
+  color-scheme: light dark;
+  font-family: system-ui, "Segoe UI", "Malgun Gothic", sans-serif;
+  font-size: 14px;
+  --bg: #f6f6f6;
+  --panel: #ffffff;
+  --border: #dddddd;
+  --text: #222222;
+  --muted: #777777;
+  --accent: #ff9800;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #1f1f1f;
+    --panel: #2a2a2a;
+    --border: #3a3a3a;
+    --text: #eeeeee;
+    --muted: #999999;
+  }
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+}
+
+/* 투명 영역 표시용 체크무늬 배경 */
+.checkerboard {
+  background: repeating-conic-gradient(var(--border) 0 25%, var(--panel) 0 50%) 0 0 / 24px 24px;
+}
+
+/* hidden 속성은 display 지정보다 우선 (fieldset의 flex 등) */
+[hidden] {
+  display: none !important;
+}

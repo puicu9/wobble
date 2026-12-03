@@ -1,0 +1,22 @@
+/* 스포트라이트 창: 커서 주변 원만 밝게 두고 나머지 화면을 어둡게 덮는다 */
+.spotlight {
+  --x: 50%;
+  --y: 50%;
+  --r: 160px;
+  --dim: 0.6;
+  position: fixed;
+  inset: 0;
+  background: radial-gradient(
+    circle var(--r) at var(--x) var(--y),
+    transparent 0,
+    transparent calc(var(--r) - 24px),
+    rgb(0 0 0 / var(--dim)) var(--r)
+  );
+  opacity: 0;
+  /* 사라질 때 시간은 spotlight.rs FADE_OUT과 맞춤 */
+  transition: opacity 200ms ease;
+}
+
+.spotlight.on {
+  opacity: 1;
+}

@@ -1,0 +1,9 @@
+/* 투명 창 공통: 오버레이·펫 창처럼 배경 없이 그림만 보이는 창에서 함께 사용 */
+html,
+body {
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  background: transparent;
+  overflow: hidden;
+}

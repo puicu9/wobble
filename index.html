@@ -1,0 +1,252 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Wobble 설정</title>
+    <link rel="stylesheet" href="/src/shared/theme.css" />
+    <link rel="stylesheet" href="/src/shared/form.css" />
+    <link rel="stylesheet" href="/src/shared/cursor.css" />
+    <link rel="stylesheet" href="/src/shared/dialog.css" />
+    <link rel="stylesheet" href="/src/settings/settings.css" />
+    <link rel="stylesheet" href="/src/settings/cutout/cutout.css" />
+    <link rel="stylesheet" href="/src/settings/dropzone/dropzone.css" />
+    <link rel="stylesheet" href="/src/shared/pet.css" />
+    <link rel="stylesheet" href="/src/settings/pet/pet-panel.css" />
+    <script type="module" src="/src/settings/main.ts"></script>
+  </head>
+  <body>
+    <nav class="tabs" role="tablist">
+      <button type="button" role="tab" data-tab="cursor" aria-selected="true">커서</button>
+      <button type="button" role="tab" data-tab="pet" aria-selected="false">펫</button>
+      <button type="button" role="tab" data-tab="app" aria-selected="false">앱</button>
+    </nav>
+
+    <main class="layout" data-tab-panel="cursor">
+      <section class="preview">
+        <div id="preview" class="preview-cursor cursor-view checkerboard"></div>
+        <p class="hint">마우스를 좌우로 빠르게 흔들어 실제 모습을 확인하세요.</p>
+      </section>
+
+      <form id="settings-form" class="panel">
+        <fieldset>
+          <legend>표시 방식</legend>
+          <div class="choice-group">
+            <label><input type="radio" name="cursor_mode" value="shape" /> 도형</label>
+            <label><input type="radio" name="cursor_mode" value="emoji" /> 이모지</label>
+            <label><input type="radio" name="cursor_mode" value="image" /> 이미지</label>
+          </div>
+          <label class="field"><span>크기</span>
+            <input type="range" name="cursor_size" min="64" max="256" step="8" /><output data-for="cursor_size"></output></label>
+        </fieldset>
+
+        <fieldset data-mode="shape">
+          <legend>도형</legend>
+          <div class="choice-group">
+            <label><input type="radio" name="cursor_shape" value="ring" /> 링</label>
+            <label><input type="radio" name="cursor_shape" value="target" /> 과녁</label>
+            <label><input type="radio" name="cursor_shape" value="crosshair" /> 십자선</label>
+            <label><input type="radio" name="cursor_shape" value="arrow" /> 화살표</label>
+          </div>
+          <label class="field"><span>채우기 색상</span>
+            <input type="color" name="fill_color" /></label>
+          <label class="field"><span>채우기 불투명도</span>
+            <input type="range" name="fill_opacity" min="0" max="1" step="0.05" /><output data-for="fill_opacity"></output></label>
+          <label class="field"><span>외곽선 색상</span>
+            <input type="color" name="stroke_color" /></label>
+          <label class="field"><span>외곽선 두께</span>
+            <input type="range" name="stroke_width" min="0" max="12" step="1" /><output data-for="stroke_width"></output></label>
+        </fieldset>
+
+        <fieldset data-mode="emoji">
+          <legend>이모지</legend>
+          <div class="choice-group">
+            <label><input type="radio" name="emoji_style" value="single" /> 하나 고정</label>
+            <label><input type="radio" name="emoji_style" value="cycle" /> 캐릭터 순환</label>
+          </div>
+          <div class="form-subgroup" data-emoji-style="single">
+            <div class="emoji-grid">
+              <button type="button" data-emoji="🐶">🐶</button>
+              <button type="button" data-emoji="🐱">🐱</button>
+              <button type="button" data-emoji="🐹">🐹</button>
+              <button type="button" data-emoji="🐰">🐰</button>
+              <button type="button" data-emoji="🦊">🦊</button>
+              <button type="button" data-emoji="🐻">🐻</button>
+              <button type="button" data-emoji="🐼">🐼</button>
+              <button type="button" data-emoji="🐧">🐧</button>
+              <button type="button" data-emoji="🐥">🐥</button>
+              <button type="button" data-emoji="🐸">🐸</button>
+            </div>
+            <label class="field"><span>직접 입력</span>
+              <input type="text" name="emoji" maxlength="16" /></label>
+          </div>
+          <div class="form-subgroup" data-emoji-style="cycle">
+            <div class="choice-group">
+              <label><input type="radio" name="character_order" value="sequence" /> 차례대로</label>
+              <label><input type="radio" name="character_order" value="random" /> 무작위</label>
+            </div>
+            <div class="choice-group">
+              <label><input type="radio" name="character_cycle" value="shake" /> 흔들 때마다 교체</label>
+              <label><input type="radio" name="character_cycle" value="timer" /> 흔드는 동안 계속 교체</label>
+            </div>
+            <label class="field" data-cycle="timer"><span>교체 간격(ms)</span>
+              <input type="range" name="character_interval_ms" min="200" max="3000" step="100" /><output data-for="character_interval_ms"></output></label>
+            <div id="character-grid" class="character-grid"></div>
+            <p class="form-note">이미지: Microsoft Fluent Emoji (MIT)</p>
+          </div>
+        </fieldset>
+
+        <fieldset data-mode="image">
+          <legend>이미지</legend>
+          <label class="field"><span>파일 선택</span>
+            <input type="file" id="image-input" accept=".png,.webp,.gif,.jpg,.jpeg" /></label>
+          <p id="image-name" class="form-note"></p>
+          <label class="field"><span>사진 누끼 따기</span>
+            <input type="file" id="cutout-input" accept=".png,.webp,.jpg,.jpeg" /></label>
+          <p class="form-note">동물 사진을 올리면 배경을 자동으로 지우고, 브러시로 다듬을 수 있습니다.</p>
+          <p class="form-note">설정 창에 이미지 파일을 끌어다 놓아도 됩니다.</p>
+        </fieldset>
+
+        <fieldset data-mode="emoji image">
+          <legend>커서 기준점</legend>
+          <div class="choice-group">
+            <label><input type="radio" name="hotspot" value="center" /> 가운데</label>
+            <label><input type="radio" name="hotspot" value="top-left" /> 좌상단</label>
+          </div>
+        </fieldset>
+
+        <fieldset>
+          <legend>흔들기</legend>
+          <label class="field"><span>민감도</span>
+            <input type="range" name="sensitivity" min="1" max="10" step="1" /><output data-for="sensitivity"></output></label>
+          <label class="field"><span>유지 시간(ms)</span>
+            <input type="range" name="hold_ms" min="300" max="3000" step="100" /><output data-for="hold_ms"></output></label>
+          <div class="choice-group">
+            <label><input type="radio" name="real_cursor" value="hide" /> 흔들 때 실제 커서 숨기기</label>
+            <label><input type="radio" name="real_cursor" value="show" /> 실제 커서 그대로 표시</label>
+          </div>
+        </fieldset>
+
+        <fieldset>
+          <legend>스포트라이트</legend>
+          <label class="field"><span>단축키</span>
+            <input type="text" name="spotlight_shortcut" spellcheck="false" autocomplete="off" /></label>
+          <label class="field"><span>반지름</span>
+            <input type="range" name="spotlight_radius" min="80" max="400" step="10" /><output data-for="spotlight_radius"></output></label>
+          <label class="field"><span>어둡기</span>
+            <input type="range" name="spotlight_dim" min="0.3" max="0.9" step="0.05" /><output data-for="spotlight_dim"></output></label>
+          <p class="form-note">단축키를 누르면 커서 주변만 밝게 남기고 화면을 어둡게 합니다. 다시 누르면 꺼집니다. (예: Ctrl+Alt+F, Ctrl+Shift+F9)</p>
+        </fieldset>
+
+        <fieldset>
+          <legend>클릭 효과</legend>
+          <div class="choice-group">
+            <label><input type="radio" name="click_ripple" value="on" /> 클릭할 때 물결 표시</label>
+            <label><input type="radio" name="click_ripple" value="off" /> 사용 안 함</label>
+          </div>
+          <label class="field"><span>물결 색상</span>
+            <input type="color" name="ripple_color" /></label>
+          <p class="form-note">발표·화면 녹화 때 클릭 위치를 보여 줍니다. 현재 Windows에서만 동작합니다.</p>
+        </fieldset>
+      </form>
+    </main>
+
+    <!-- 데스크톱 펫 설정 (커서 설정과 별도 저장) -->
+    <section class="layout" data-tab-panel="pet" hidden>
+      <section class="preview">
+        <div class="pet-preview checkerboard"><div id="pet-preview" class="pet" data-state="idle" data-facing="1"></div></div>
+        <div class="pet-states">
+          <button type="button" data-pet-state="idle">대기</button>
+          <button type="button" data-pet-state="walk">걷기</button>
+          <button type="button" data-pet-state="sit">앉기</button>
+          <button type="button" data-pet-state="sleep">잠자기</button>
+          <button type="button" data-pet-state="run">달리기</button>
+          <button type="button" data-pet-state="dash">전력 질주</button>
+          <button type="button" data-pet-state="cheer">환호</button>
+          <button type="button" data-pet-state="held">잡힘</button>
+          <button type="button" data-pet-state="dizzy">흔들림</button>
+          <button type="button" data-pet-state="land">착지</button>
+        </div>
+        <p class="hint">버튼을 눌러 동작을 미리 볼 수 있습니다.</p>
+      </section>
+      <form id="pet-form" class="panel">
+        <fieldset>
+          <legend>표시</legend>
+          <div class="choice-group">
+            <label><input type="checkbox" name="pet_enabled" /> 펫 보이기</label>
+            <label><input type="checkbox" name="pet_follow_shake" /> 흔들면 커서 쪽으로 달려오기</label>
+            <label><input type="checkbox" name="pet_hide_fullscreen" /> 전체 화면 앱 실행 중에는 숨기기</label>
+          </div>
+        </fieldset>
+        <fieldset>
+          <legend>캐릭터</legend>
+          <div id="pet-kind-grid" class="pet-kind-grid"></div>
+          <div class="form-subgroup" data-pet-kind="image">
+            <label class="field"><span>이미지 선택</span>
+              <input type="file" id="pet-image-input" accept=".png,.webp,.gif,.jpg,.jpeg" /></label>
+            <label class="field"><span>사진 누끼 따기</span>
+              <input type="file" id="pet-cutout-input" accept=".png,.webp,.jpg,.jpeg" /></label>
+            <p class="form-note">직접 권리를 가진 이미지만 사용하세요. 오른쪽을 바라보는 이미지가 자연스럽습니다.</p>
+          </div>
+          <label class="field" data-pet-kind-not="image"><span>털 색상</span>
+            <input type="color" name="pet_color" /></label>
+          <label class="field"><span>크기</span>
+            <input type="range" name="pet_size" min="48" max="160" step="8" /><output data-for="pet_size"></output></label>
+          <label class="field"><span>걷기 속도</span>
+            <input type="range" name="pet_speed" min="1" max="10" step="1" /><output data-for="pet_speed"></output></label>
+        </fieldset>
+      </form>
+    </section>
+
+    <!-- 앱 전체 설정 (커서 표시와 별개) -->
+    <section class="app-tab" data-tab-panel="app" hidden>
+      <form id="app-form" class="panel">
+        <fieldset>
+          <legend>앱 아이콘</legend>
+          <div id="icon-grid" class="icon-grid"></div>
+          <p class="form-note">트레이와 이 창의 아이콘이 바뀝니다. 바탕화면·시작 메뉴 아이콘은 헤헤 누룽이로 고정됩니다.</p>
+        </fieldset>
+        <fieldset>
+          <legend>커서 프리셋</legend>
+          <div class="choice-group">
+            <button type="button" id="preset-export">내보내기</button>
+            <button type="button" id="preset-import">가져오기</button>
+          </div>
+          <p class="form-note">커서 모양·색상·이모지·이미지를 파일 하나로 저장하거나 불러옵니다. 흔들기 민감도와 스포트라이트·클릭 효과 설정은 그대로 유지됩니다.</p>
+        </fieldset>
+      </form>
+    </section>
+
+    <!-- 이미지 드롭 안내 (파일을 끌고 들어올 때만 표시) -->
+    <div id="drop-overlay" class="drop-overlay" hidden>
+      <div class="drop-target" data-drop-action="use"><strong>그대로 사용</strong><span>이미지를 커서로 바로 지정</span></div>
+      <div class="drop-target" data-drop-action="cutout"><strong>누끼 따서 사용</strong><span>배경을 지우고 다듬기</span></div>
+    </div>
+
+    <!-- 누끼 편집 창 (설정 폼 입력 이벤트와 섞이지 않도록 form 밖에 배치) -->
+    <dialog id="cutout-dialog" class="dialog">
+      <h2 class="dialog-title">사진 누끼 따기</h2>
+      <div class="cutout-stage checkerboard"><canvas id="cutout-canvas"></canvas></div>
+      <p id="cutout-status" class="form-note"></p>
+      <div class="cutout-tools">
+        <div class="cutout-toolbar">
+          <div class="choice-group">
+            <label><input type="radio" name="cutout-tool" value="erase" checked /> 지우개</label>
+            <label><input type="radio" name="cutout-tool" value="restore" /> 복원</label>
+          </div>
+          <div class="cutout-history">
+            <button type="button" id="cutout-undo" title="Ctrl+Z">되돌리기</button>
+            <button type="button" id="cutout-redo" title="Ctrl+Shift+Z / Ctrl+Y">다시 실행</button>
+          </div>
+        </div>
+        <label class="field"><span>브러시 크기</span>
+          <input type="range" id="cutout-brush-size" min="4" max="80" value="24" /><output id="cutout-brush-value">24</output></label>
+      </div>
+      <div class="dialog-actions">
+        <button type="button" id="cutout-retry">자동 누끼 다시</button>
+        <button type="button" id="cutout-cancel">취소</button>
+        <button type="button" id="cutout-apply" class="primary">적용</button>
+      </div>
+    </dialog>
+  </body>
+</html>
