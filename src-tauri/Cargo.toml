@@ -1,6 +1,6 @@
 [package]
 name = "wobble"
-version = "0.1.0"
+version = "0.1.1"
 description = "마우스를 흔들면 커서를 크게 보여 주는 트레이 유틸리티"
 edition = "2024"
 
