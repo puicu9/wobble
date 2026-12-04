@@ -16,8 +16,10 @@ function escapehtml(value: string): string {
   return value.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 }
 
-/** 도형 모드 SVG (viewBox 중심 50,50이 실제 커서 위치) */
-function rendershape(s: AppSettings): string {
+/** 도형 모드 SVG (viewBox 중심 50,50이 실제 커서 위치, 설정 도형 카드 썸네일과 공용) */
+export function rendershape(
+  s: Pick<AppSettings, "cursor_shape" | "fill_color" | "fill_opacity" | "stroke_color" | "stroke_width">,
+): string {
   const paint =
     `fill="${s.fill_color}" fill-opacity="${s.fill_opacity}" ` +
     `stroke="${s.stroke_color}" stroke-width="${s.stroke_width}" stroke-linejoin="round"`;
@@ -36,31 +38,71 @@ function rendershape(s: AppSettings): string {
   return `<svg viewBox="0 0 100 100" overflow="visible">${shapes[s.cursor_shape] ?? shapes.ring}</svg>`;
 }
 
+/** 이미지 누락·로드 실패 시 표시할 고정 기본 링 (직전 도형 설정과 무관) */
+export function renderdefaultring(): string {
+  return rendershape({
+    cursor_shape: "ring",
+    fill_color: "#ffc800",
+    fill_opacity: 0.35,
+    stroke_color: "#ff9800",
+    stroke_width: 6,
+  });
+}
+
 /** 설정값으로 커서 마크업을 만든다. (도형 / 이모지(고정·순환) / 이미지 모드) */
 async function rendercursor(s: AppSettings, character: string): Promise<string> {
   if (iscycling(s)) {
     return `<img src="${characterurl(character)}" alt="" draggable="false" />`;
   }
   if (s.cursor_mode === "emoji") {
+    const emoji = s.emoji.trim() || "🐶";
     return (
       `<svg viewBox="0 0 100 100" overflow="visible">` +
       `<text x="50" y="50" font-size="80" text-anchor="middle" dominant-baseline="central">` +
-      `${escapehtml(s.emoji)}</text></svg>`
+      `${escapehtml(emoji)}</text></svg>`
     );
   }
-  if (s.cursor_mode === "image" && s.image_file) {
+  if (s.cursor_mode === "image") {
+    if (!s.image_file) return renderdefaultring();
     return `<img src="${await imageurl(s.image_file)}" alt="" draggable="false" />`;
   }
   return rendershape(s);
 }
 
-/** 커서 표시 요소에 설정값(마크업, 크기, 기준점)을 반영 (오버레이·미리보기 공통, character는 순환 모드에서 표시할 캐릭터 id) */
+const applyseq = new WeakMap<HTMLElement, number>();
+
+/**
+ * 커서 표시 요소에 설정값(마크업, 크기, 기준점)을 반영한다. (오버레이·미리보기 공용)
+ * 이미지 모드에서 이미지가 없거나 로드에 실패하면 기본 링으로 대체한다. (V6)
+ */
 export async function applycursor(
   el: HTMLElement,
   s: AppSettings,
   character: string = CHARACTERS[0].id,
+  onimageerror?: () => void,
 ): Promise<void> {
-  el.innerHTML = await rendercursor(s, character);
+  const seq = (applyseq.get(el) ?? 0) + 1;
+  applyseq.set(el, seq);
+
+  const markup = await rendercursor(s, character);
+  if (applyseq.get(el) !== seq) return;
+
+  el.innerHTML = markup;
   el.style.setProperty("--cursor-size", `${s.cursor_size}px`);
-  el.dataset.hotspot = s.cursor_mode === "shape" ? "center" : s.hotspot;
+  const usecenter = s.cursor_mode === "shape" || (s.cursor_mode === "image" && !s.image_file);
+  el.dataset.hotspot = usecenter ? "center" : s.hotspot;
+
+  if (s.cursor_mode === "image" && s.image_file) {
+    const img = el.querySelector("img");
+    img?.addEventListener(
+      "error",
+      () => {
+        if (applyseq.get(el) !== seq) return;
+        el.innerHTML = renderdefaultring();
+        el.dataset.hotspot = "center";
+        onimageerror?.();
+      },
+      { once: true },
+    );
+  }
 }

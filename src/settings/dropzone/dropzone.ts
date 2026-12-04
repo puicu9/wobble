@@ -1,11 +1,24 @@
-/** 드롭 대상별 처리 함수 (use: 그대로 사용, cutout: 누끼 따서 사용) */
-export interface DropHandlers {
+/** 드롭 대상 탭 */
+export type DropTab = "cursor" | "pet";
+
+/** 탭별 드롭 처리 함수 (use: 그대로 사용, cutout: 누끼 따서 사용) */
+export interface TabDropHandlers {
   use: (file: File) => Promise<void>;
   cutout: (file: File) => Promise<void>;
 }
 
+/** 드롭존 초기화 옵션 */
+export interface DropZoneOptions {
+  gettab: () => DropTab;
+  cursor: TabDropHandlers;
+  pet: TabDropHandlers;
+}
+
 const overlayel = document.getElementById("drop-overlay") as HTMLElement;
+const headingel = document.getElementById("drop-heading") as HTMLElement;
+const usedescel = document.getElementById("drop-use-desc") as HTMLElement;
 let depth = 0; // 자식 요소 진입·이탈로 dragenter/leave가 중복 발생하므로 깊이로 판정
+let activetab: DropTab = "cursor";
 
 /** 드래그 중인 항목에 파일이 있는지 확인 */
 function hasfiles(event: DragEvent): boolean {
@@ -17,6 +30,13 @@ function droptarget(event: DragEvent): HTMLElement | null {
   return (event.target as HTMLElement).closest<HTMLElement>(".drop-target");
 }
 
+/** 현재 탭에 맞춰 드롭 막 제목과 설명을 갱신한다. */
+function updatelabels(tab: DropTab) {
+  activetab = tab;
+  headingel.textContent = tab === "pet" ? "여기에 놓아 펫 이미지로 사용" : "여기에 놓아 커서 이미지로 사용";
+  usedescel.textContent = tab === "pet" ? "이미지를 펫으로 바로 지정" : "이미지를 커서로 바로 지정";
+}
+
 /** 오버레이와 강조 상태 초기화 */
 function hideoverlay() {
   depth = 0;
@@ -24,10 +44,11 @@ function hideoverlay() {
   overlayel.querySelectorAll(".drop-target.active").forEach((el) => el.classList.remove("active"));
 }
 
-/** 설정 창 전체에 이미지 드롭 처리를 연결한다. (누끼 편집 창이 열려 있으면 무시) */
-export function initdropzone(handlers: DropHandlers) {
+/** 설정 창 전체에 현재 탭 기준 이미지 드롭 처리를 연결한다. (누끼 편집 창이 열려 있으면 무시) */
+export function initdropzone(options: DropZoneOptions) {
   window.addEventListener("dragenter", (event) => {
     if (!hasfiles(event) || document.querySelector("dialog[open]")) return;
+    if (depth === 0) updatelabels(options.gettab());
     depth++;
     overlayel.hidden = false;
   });
@@ -48,8 +69,10 @@ export function initdropzone(handlers: DropHandlers) {
     event.preventDefault();
     const target = droptarget(event);
     const file = event.dataTransfer?.files[0];
+    const tabhandlers = activetab === "pet" ? options.pet : options.cursor;
     hideoverlay();
+    // 이미지가 아닌 파일(TXT 등)은 막만 닫고 아무것도 하지 않음 (V10)
     if (!target || !file?.type.startsWith("image/")) return;
-    await (target.dataset.dropAction === "cutout" ? handlers.cutout : handlers.use)(file);
+    await (target.dataset.dropAction === "cutout" ? tabhandlers.cutout : tabhandlers.use)(file);
   });
 }

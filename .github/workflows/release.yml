@@ -1,5 +1,5 @@
 # Wobble 릴리스 빌드
-# v* 태그 푸시 또는 수동 실행 시 Windows(setup .exe)·macOS(universal .dmg) 설치 파일을 만들어 릴리스 초안에 올린다.
+# v* 태그 푸시 또는 수동 실행 시 Windows(setup .exe) 설치 파일을 만들어 릴리스 초안에 올린다. (v0.1은 Windows만 지원)
 name: release
 
 on:
@@ -18,8 +18,6 @@ jobs:
         include:
           - platform: windows-latest
             args: ""
-          - platform: macos-latest # Apple Silicon + Intel 겸용 dmg 1개
-            args: "--target universal-apple-darwin"
     runs-on: ${{ matrix.platform }}
     steps:
       - uses: actions/checkout@v4
@@ -30,9 +28,6 @@ jobs:
           cache: npm
 
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          # macOS는 두 아키텍처를 모두 빌드할 수 있도록 타깃 추가
-          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
 
       - uses: swatinem/rust-cache@v2
         with:

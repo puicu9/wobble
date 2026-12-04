@@ -1,35 +1,71 @@
-import { CHARACTERS, characterurl, iscycling, nextcharacter } from "../shared/characters";
-import { applycursor } from "../shared/cursor";
 import { listen } from "@tauri-apps/api/event";
-import { getappicon, getsettings, savecursorimage, savesettings, setappicon, type AppIcon, type AppSettings } from "../shared/settings";
-import iconn2 from "../../src-tauri/icons/variants/n2-app128.png";
-import iconn2a from "../../src-tauri/icons/variants/n2a-app128.png";
-import iconn2b from "../../src-tauri/icons/variants/n2b-app128.png";
-import iconn2c from "../../src-tauri/icons/variants/n2c-app128.png";
+import { applycursor, imageurl, rendershape } from "../shared/cursor";
+import {
+  beginsave,
+  clearbanner,
+  endsave,
+  failsave,
+  initfeedback,
+  notify,
+  notifyimageerror,
+  renderfilechip,
+  svgicon,
+  toast,
+} from "../shared/feedback";
+import {
+  formatoutputs,
+  getsettings,
+  savecursorimage,
+  savesettings,
+  takefirstrunbanner,
+  type AppSettings,
+} from "../shared/settings";
 import { readimagefile } from "./imagefile";
-import { initdropzone } from "./dropzone/dropzone";
+import { initdropzone, type DropTab } from "./dropzone/dropzone";
 import { initpetpanel } from "./pet/pet-panel";
-import { initpreset } from "./preset";
+
+const DEFAULT_EMOJI = "🐶";
+const SHAPES: { id: AppSettings["cursor_shape"]; name: string }[] = [
+  { id: "ring", name: "링" },
+  { id: "target", name: "과녁" },
+  { id: "crosshair", name: "십자선" },
+  { id: "arrow", name: "화살표" },
+];
 
 const form = document.getElementById("settings-form") as HTMLFormElement;
-const appform = document.getElementById("app-form") as HTMLFormElement;
+const scrollel = document.getElementById("scroll") as HTMLElement;
+const firstrunbannerel = document.getElementById("firstrun-banner") as HTMLElement;
 const previewel = document.getElementById("preview") as HTMLElement;
+const previewemptyel = document.getElementById("preview-empty") as HTMLElement;
+const previewtagel = document.getElementById("preview-tag") as HTMLElement;
+const hotspotmarkel = document.getElementById("preview-hotspot-mark") as HTMLElement;
+const shapecardsel = document.getElementById("shape-cards") as HTMLElement;
+const filechipel = document.getElementById("cursor-file-chip") as HTMLElement;
 const imageinput = document.getElementById("image-input") as HTMLInputElement;
 const cutoutinput = document.getElementById("cutout-input") as HTMLInputElement;
-const imagenameel = document.getElementById("image-name") as HTMLElement;
-const charactergridel = document.getElementById("character-grid") as HTMLElement;
-const icongridel = document.getElementById("icon-grid") as HTMLElement;
-// 앱 아이콘 목록 (Rust app_icon::ICONS와 동일 순서)
-const APP_ICONS: { id: AppIcon; name: string; url: string }[] = [
-  { id: "n2", name: "뒤돌아보는 누룽이", url: iconn2 },
-  { id: "n2a", name: "헤헤 누룽이", url: iconn2a },
-  { id: "n2b", name: "붕붕 꼬리", url: iconn2b },
-  { id: "n2c", name: "옷 입은 누룽이", url: iconn2c },
-];
-const PREVIEW_CYCLE_MS = 1200; // 미리보기 캐릭터 교체 주기
+const imagepickbtn = document.getElementById("image-pick-btn") as HTMLButtonElement;
+const cutoutpickbtn = document.getElementById("cutout-pick-btn") as HTMLButtonElement;
+const emojinoteel = document.getElementById("emoji-note") as HTMLElement;
+
 let current: AppSettings;
 let savetimer: number | undefined;
-let previewindex = 0;
+let latestsavetoken = 0;
+let renderseq = 0;
+let hasmissingimagebanner = false;
+let activetab: DropTab = "cursor";
+const tabscroll: Record<DropTab, number> = { cursor: 0, pet: 0 };
+
+/** 도형 선택 카드 4종을 생성한다. */
+shapecardsel.innerHTML = SHAPES.map(
+  ({ id, name }) =>
+    `<label class="option-card"><input type="radio" name="cursor_shape" value="${id}" /><span class="thumb">${rendershape({
+      cursor_shape: id,
+      fill_color: "#ffc800",
+      fill_opacity: 0.35,
+      stroke_color: "#ff9800",
+      stroke_width: 8,
+    })}</span>${name}</label>`,
+).join("");
 
 /** 설정값을 폼 입력에 채운다. */
 function fillform(settings: AppSettings) {
@@ -50,69 +86,170 @@ function readform(): AppSettings {
   return result as unknown as AppSettings;
 }
 
-/** 현재 표시 방식에 해당하는 항목만 보이게 한다. (data-mode는 공백 구분 목록) */
+/** 현재 표시 방식·클릭 효과 켜짐 여부에 해당하는 항목만 보이게 한다. */
 function updatevisibility() {
   form.querySelectorAll<HTMLElement>("[data-mode]").forEach((el) => {
     el.hidden = !(el.dataset.mode ?? "").split(" ").includes(current.cursor_mode);
   });
-  // 이모지 고정/순환에 해당하는 항목만 표시
-  form.querySelectorAll<HTMLElement>("[data-emoji-style]").forEach((el) => {
-    el.hidden = el.dataset.emojiStyle !== current.emoji_style;
-  });
-  // 교체 간격은 흔드는 동안 계속 교체일 때만 표시
-  form.querySelectorAll<HTMLElement>("[data-cycle]").forEach((el) => {
-    el.hidden = el.dataset.cycle !== current.character_cycle;
-  });
+  const rippleon = form.querySelector<HTMLElement>("[data-ripple-on]");
+  if (rippleon) rippleon.hidden = current.click_ripple !== "on";
 }
 
-/** 미리보기, 슬라이더 값 표시, 항목 표시 여부를 갱신한다. */
+/** 미리보기, 파일 칩, 기준점 표시, 출력 단위, 항목 표시 여부를 갱신한다. */
 function render() {
-  applycursor(previewel, current, CHARACTERS[previewindex].id);
-  form.querySelectorAll<HTMLOutputElement>("output[data-for]").forEach((outputel) => {
-    outputel.textContent = String(current[outputel.dataset.for as keyof AppSettings]);
+  const seq = ++renderseq;
+  const showempty = current.cursor_mode === "image" && !current.image_file;
+
+  previewel.hidden = showempty;
+  previewemptyel.hidden = !showempty;
+  previewtagel.hidden = true;
+  previewtagel.replaceChildren();
+  hotspotmarkel.hidden = current.cursor_mode === "shape" || showempty;
+  if ((current.cursor_mode !== "image" || !current.image_file) && hasmissingimagebanner) {
+    clearbanner("image");
+    hasmissingimagebanner = false;
+  }
+  if (!showempty) {
+    void applycursor(previewel, current, undefined, () => {
+      if (seq !== renderseq || current.cursor_mode !== "image") return;
+      hasmissingimagebanner = true;
+      hotspotmarkel.hidden = true;
+      previewtagel.replaceChildren(svgicon("warning"), document.createTextNode("기본 링으로 대체 중"));
+      previewtagel.hidden = false;
+      notify(
+        "image",
+        "warning",
+        "저장된 커서 이미지를 찾을 수 없습니다.",
+        "흔들면 기본 링으로 표시합니다. 이미지를 다시 골라 주세요.",
+      );
+    });
+  }
+
+  formatoutputs(form, current);
+
+  const trimmedemoji = current.emoji.trim();
+  form.querySelectorAll<HTMLButtonElement>("[data-emoji]").forEach((button) => {
+    button.setAttribute("aria-pressed", String(button.dataset.emoji === trimmedemoji));
   });
-  imagenameel.textContent = current.image_file
-    ? "업로드한 이미지를 사용 중입니다."
-    : "선택된 이미지가 없습니다.";
+  emojinoteel.innerHTML = trimmedemoji
+    ? "최대 16자. 비워 두면 🐶로 표시합니다."
+    : "<b>비어 있어 🐶로 표시합니다.</b> 다른 곳을 누르면 칸에 🐶가 다시 채워집니다.";
+
+  if (!current.image_file) {
+    renderfilechip(filechipel, {
+      filledlabel: "현재 커서 이미지",
+      emptylabel: "아직 고른 이미지가 없습니다",
+      filename: "",
+    });
+  } else {
+    const filename = current.image_file;
+    void imageurl(filename).then((url) => {
+      if (seq !== renderseq) return;
+      renderfilechip(filechipel, {
+        filledlabel: "현재 커서 이미지",
+        emptylabel: "아직 고른 이미지가 없습니다",
+        filename,
+        url,
+      });
+    });
+  }
+
   updatevisibility();
+}
+
+/** 커서 설정을 저장하고 저장 상태·오류 토스트(E9)를 갱신한다. */
+async function commitsettings(next: AppSettings, token: number, syncform: boolean): Promise<boolean> {
+  try {
+    const saved = await savesettings(next);
+    if (token === latestsavetoken) {
+      current = saved;
+      if (syncform) {
+        fillform(current);
+        render();
+      }
+    }
+    endsave(token);
+    return true;
+  } catch (error) {
+    failsave(token, error);
+    return false;
+  }
 }
 
 /** 입력이 멈춘 뒤 저장 (슬라이더 드래그 중 과도한 저장 방지) */
 function schedulesave() {
   window.clearTimeout(savetimer);
-  savetimer = window.setTimeout(() => savesettings(current), 150);
+  const next = current;
+  const token = beginsave();
+  latestsavetoken = token;
+  savetimer = window.setTimeout(() => {
+    savetimer = undefined;
+    void commitsettings(next, token, false);
+  }, 150);
 }
 
 /** 이미지 바이트를 커서 이미지로 저장하고 이미지 모드로 전환 (업로드·누끼 공통) */
-async function useimage(data: ArrayBuffer, ext: string) {
+async function useimage(data: ArrayBuffer, ext: string): Promise<boolean> {
   const image_file = await savecursorimage(data, ext);
+  hasmissingimagebanner = false;
+  clearbanner("image");
   window.clearTimeout(savetimer);
-  current = await savesettings({ ...current, cursor_mode: "image", image_file });
-  fillform(current);
-  render();
+  savetimer = undefined;
+  const token = beginsave();
+  latestsavetoken = token;
+  return commitsettings({ ...current, cursor_mode: "image", image_file }, token, true);
 }
 
 form.addEventListener("input", (event) => {
   // 파일 선택은 change 이벤트에서 별도 처리
   if (event.target === imageinput || event.target === cutoutinput) return;
-  // 단축키는 입력 도중 등록되지 않도록 입력을 마친 뒤(change) 저장
-  if ((event.target as HTMLInputElement).name === "spotlight_shortcut") return;
+  const target = event.target as HTMLInputElement;
+  // 단축키는 입력 도중 등록되지 않도록 입력을 마친 뒤(change) 저장하고, 고치기 시작하면 오류 테두리를 해제
+  if (target.name === "spotlight_shortcut") {
+    target.removeAttribute("aria-invalid");
+    return;
+  }
   current = readform();
   render();
   schedulesave();
 });
 
-// 단축키 입력을 마치면 즉시 저장 (등록 실패 시 Rust가 이전 단축키로 되돌림)
+// 단축키·이모지 입력을 칸에서 떠날 때(change) 확정 저장
 form.addEventListener("change", async (event) => {
   const input = event.target as HTMLInputElement;
+  if (input.name === "emoji") {
+    // 지우고 새로 치는 도중에는 끼어들지 않고, 칸을 떠날 때 비어 있으면 기본 이모지를 다시 채움 (V8, 2-6)
+    if (!input.value.trim()) {
+      input.value = DEFAULT_EMOJI;
+      current = readform();
+      render();
+      window.clearTimeout(savetimer);
+      savetimer = undefined;
+      const token = beginsave();
+      latestsavetoken = token;
+      await commitsettings(current, token, false);
+    }
+    return;
+  }
   if (input.name !== "spotlight_shortcut") return;
   window.clearTimeout(savetimer);
+  savetimer = undefined;
   const wanted = input.value.trim();
-  current = await savesettings(readform());
-  fillform(current);
-  render();
+  const token = beginsave();
+  latestsavetoken = token;
+  const ok = await commitsettings(readform(), token, true);
+  if (!ok) return;
   if (wanted && wanted !== current.spotlight_shortcut) {
-    window.alert(`"${wanted}" 단축키를 등록할 수 없어 ${current.spotlight_shortcut}을(를) 유지합니다.`);
+    input.setAttribute("aria-invalid", "true");
+    notify(
+      "shortcut",
+      "danger",
+      `"${wanted}" 단축키를 등록할 수 없습니다.`,
+      `이전 단축키(${current.spotlight_shortcut})를 계속 사용합니다. 형식이 맞지 않거나 다른 앱이 쓰는 키일 수 있습니다.`,
+    );
+  } else {
+    input.removeAttribute("aria-invalid");
+    clearbanner("shortcut");
   }
 });
 
@@ -127,11 +264,22 @@ form.querySelectorAll<HTMLButtonElement>("[data-emoji]").forEach((button) => {
 
 /** 이미지 파일을 읽어(필요 시 누끼) 커서 이미지로 사용 (파일 선택·드롭 공통) */
 async function usepicked(file: File, cutout: boolean) {
+  let picked;
   try {
-    const picked = await readimagefile(file, cutout);
-    if (picked) await useimage(picked.data, picked.ext);
+    picked = await readimagefile(file, cutout, "커서 이미지");
   } catch (error) {
-    window.alert(String(error));
+    notifyimageerror("image", "커서", error);
+    return;
+  }
+  if (!picked) return;
+
+  try {
+    const saved = await useimage(picked.data, picked.ext);
+    if (saved) {
+      toast("success", cutout ? "누끼 이미지를 커서로 적용했습니다." : "이미지를 커서로 적용했습니다.");
+    }
+  } catch (error) {
+    notifyimageerror("image", "커서", error);
   }
 }
 
@@ -144,6 +292,9 @@ async function uploadimage(file: File) {
 async function cutoutimage(file: File) {
   await usepicked(file, true);
 }
+
+imagepickbtn.addEventListener("click", () => imageinput.click());
+cutoutpickbtn.addEventListener("click", () => cutoutinput.click());
 
 // 이미지 선택 시 앱 데이터 폴더에 저장하고 이미지 모드로 전환
 imageinput.addEventListener("change", async () => {
@@ -159,71 +310,47 @@ cutoutinput.addEventListener("change", async () => {
   cutoutinput.value = "";
 });
 
-// 설정 창에 이미지를 끌어다 놓으면 그대로 사용 / 누끼 따서 사용
-initdropzone({ use: uploadimage, cutout: cutoutimage });
+// 펫 탭 초기화 (드롭존에서 현재 탭이 펫일 때 호출할 핸들러 수신)
+const pethandlers = initpetpanel();
 
-// 펫 탭 (커서 설정과 별도 저장)
-initpetpanel();
-
-// 커서 프리셋 내보내기/가져오기 (가져오면 저장 대기 중인 입력을 버리고 폼 갱신)
-initpreset((settings) => {
-  window.clearTimeout(savetimer);
-  current = settings;
-  fillform(settings);
-  render();
+// 설정 창에 이미지를 끌어다 놓으면 현재 활성 탭(커서/펫)에 그대로 사용 / 누끼 따서 사용
+initdropzone({
+  gettab: () => activetab,
+  cursor: { use: uploadimage, cutout: cutoutimage },
+  pet: pethandlers,
 });
 
-// 캐릭터 썸네일 목록 (표시 전용)
-charactergridel.innerHTML = CHARACTERS.map(
-  ({ id, name }) => `<img src="${characterurl(id)}" alt="${name}" title="${name}" draggable="false" />`,
-).join("");
-
-/** 캐릭터 순환 모드일 때 미리보기를 다음 캐릭터로 교체한다. (timer 방식은 설정 간격, 그 외는 기본 주기) */
-function cyclepreview() {
-  if (current && iscycling(current)) {
-    previewindex = nextcharacter(previewindex, current.character_order);
-    applycursor(previewel, current, CHARACTERS[previewindex].id);
-  }
-  const delay = current?.character_cycle === "timer" ? current.character_interval_ms : PREVIEW_CYCLE_MS;
-  window.setTimeout(cyclepreview, delay);
-}
-window.setTimeout(cyclepreview, PREVIEW_CYCLE_MS);
-
-// 앱 아이콘 선택 카드
-icongridel.innerHTML = APP_ICONS.map(
-  ({ id, name, url }) =>
-    `<label title="${name}"><input type="radio" name="app_icon" value="${id}" /><img src="${url}" alt="" draggable="false" />${name}</label>`,
-).join("");
-
-/** 앱 아이콘 선택 표시를 맞춘다. */
-function checkappicon(icon_key: string) {
-  const field = appform.elements.namedItem("app_icon") as RadioNodeList;
-  field.value = icon_key;
-}
-
-// 앱 아이콘은 커서 설정과 별도 폼에서 저장
-appform.addEventListener("input", (event) => {
-  const input = event.target as HTMLInputElement;
-  if (input.name === "app_icon") {
-    setappicon(input.value as AppIcon).catch((error) => window.alert(String(error)));
-  }
-});
-
-/** 탭 버튼을 누르면 해당 탭 영역만 보이게 한다. */
+/** 탭 버튼을 누르면 해당 탭 영역만 보이게 하고 탭별 스크롤 위치를 유지한다. */
 document.querySelectorAll<HTMLButtonElement>("[data-tab]").forEach((tabbutton) => {
   tabbutton.addEventListener("click", () => {
-    const tab = tabbutton.dataset.tab;
+    const tab = (tabbutton.dataset.tab === "pet" ? "pet" : "cursor") as DropTab;
+    tabscroll[activetab] = scrollel.scrollTop;
+    activetab = tab;
     document.querySelectorAll<HTMLButtonElement>("[data-tab]").forEach((el) => {
       el.setAttribute("aria-selected", String(el === tabbutton));
     });
     document.querySelectorAll<HTMLElement>("[data-tab-panel]").forEach((el) => {
       el.hidden = el.dataset.tabPanel !== tab;
     });
+    scrollel.scrollTop = tabscroll[tab];
   });
 });
-getappicon().then(checkappicon);
-// 트레이 메뉴에서 바꾼 경우에도 선택 표시 반영
-listen<string>("app-icon-changed", (event) => checkappicon(event.payload));
+
+// 첫 실행 안내 배너 닫기 (확인·X 또는 창 숨김 시 배너만 닫고 저장은 건드리지 않음, C9)
+document.querySelectorAll("[data-close-firstrun]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    firstrunbannerel.hidden = true;
+  });
+});
+void listen("settings-hidden", () => {
+  firstrunbannerel.hidden = true;
+});
+
+initfeedback();
+
+void takefirstrunbanner().then((show) => {
+  if (show) firstrunbannerel.hidden = false;
+});
 
 getsettings().then((settings) => {
   current = settings;

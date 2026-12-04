@@ -1,105 +1,85 @@
-/* 설정 창 전용: 배치, 미리보기 영역 */
-.layout {
-  display: flex;
-  gap: 16px;
-  padding: 16px;
+/* 설정 창 전용: 고정 탭 줄 + 스크롤 본문 + 2열 배치(고정 미리보기 + 설정 묶음) */
+html,
+body {
+  height: 100%;
 }
 
-.preview {
+body {
   display: flex;
   flex-direction: column;
-  align-items: center;
-  gap: 8px;
-}
-
-/* 미리보기 영역 (체크무늬 배경은 공통 .checkerboard 사용) */
-.preview-cursor {
-  width: 256px;
-  height: 256px;
-  border-radius: 12px;
+  height: 100vh;
   overflow: hidden;
 }
 
-/* 이모지 프리셋 선택 */
-.emoji-grid {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
+.scroll {
+  flex: 1;
+  overflow: auto;
 }
 
-.emoji-grid button {
-  font-size: 22px;
-  line-height: 1;
-  padding: 6px;
-}
-
-/* 캐릭터 순환 목록 (표시 전용 썸네일) */
-.character-grid {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.character-grid img {
-  width: 36px;
-  height: 36px;
-}
-
-/* 앱 탭 영역 (커서 탭 .layout과 같은 여백) */
-.app-tab {
-  padding: 16px;
-}
-
-/* 앱 아이콘 선택 (썸네일 카드) */
-.icon-grid {
+.layout {
   display: grid;
-  grid-template-columns: repeat(4, 1fr); /* 균등 4칸: 이름 길이와 무관하게 아이콘 간격 일정 */
-  gap: 10px;
+  grid-template-columns: var(--preview-size) minmax(0, 1fr);
+  gap: var(--space-4);
+  padding: var(--space-4);
+  align-items: start;
 }
 
-.icon-grid label {
+.layout > .banner {
+  grid-column: 1 / -1;
+}
+
+.preview {
+  position: sticky;
+  top: var(--space-4);
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 4px;
-  font-size: 12px;
-  text-align: center; /* 긴 이름 줄바꿈 시 가운데 정렬 */
-  cursor: pointer;
+  gap: var(--space-2);
 }
 
-.icon-grid input {
+/* 커서 미리보기 상자 (체크무늬 배경은 공통 .checkerboard 사용) */
+.preview-box {
+  position: relative;
+  width: var(--preview-size);
+  height: var(--preview-size);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+}
+
+.preview-cursor {
   position: absolute;
-  opacity: 0;
+  inset: 0;
+  overflow: hidden;
+}
+
+/* 이모지·이미지 모드 기준점 표시 (실제 커서 끝 위치) */
+.crosshair-mark {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 9px;
+  height: 9px;
+  margin: -4px 0 0 -4px;
+  border-radius: 50%;
+  background: var(--danger);
+  box-shadow: 0 0 0 2px var(--panel);
   pointer-events: none;
-}
-
-.icon-grid img {
-  width: 56px;
-  height: 56px;
-  border-radius: 14px;
-  outline: 2px solid transparent;
-  outline-offset: 2px;
-}
-
-.icon-grid input:checked + img {
-  outline-color: var(--accent);
-}
-
-.icon-grid input:focus-visible + img {
-  outline-color: var(--muted);
 }
 
 .hint {
   margin: 0;
-  width: 256px;
+  width: var(--preview-size);
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--fs-xs);
   text-align: center;
 }
 
 .panel {
-  flex: 1;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: var(--space-3);
+  min-width: 0;
 }

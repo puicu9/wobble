@@ -1,12 +1,41 @@
-/* 파일을 끌고 들어왔을 때 창 전체를 덮는 드롭 안내 */
+/* 파일을 끌고 들어왔을 때 창 전체를 덮는 드롭 안내 (S4) */
 .drop-overlay {
   position: fixed;
   inset: 0;
-  z-index: 10;
+  z-index: 20;
   display: flex;
-  gap: 16px;
-  padding: 32px;
-  background: rgb(0 0 0 / 0.45);
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-5) var(--space-6) var(--space-6);
+  background: var(--scrim);
+}
+
+.drop-head {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+}
+
+.drop-heading {
+  margin: 0;
+  color: #fff;
+  text-align: center;
+  font-size: var(--fs-lg);
+  font-weight: var(--fw-semibold);
+  text-shadow: 0 1px 2px rgb(0 0 0 / 0.4);
+}
+
+.drop-hint {
+  margin: 0;
+  color: rgb(255 255 255 / 0.8);
+  font-size: var(--fs-xs);
+}
+
+.drop-targets {
+  flex: 1;
+  display: flex;
+  gap: var(--space-4);
 }
 
 .drop-target {
@@ -15,25 +44,38 @@
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  border: 3px dashed var(--muted);
-  border-radius: 16px;
+  gap: var(--space-2);
+  border: 3px dashed var(--border-strong);
+  border-radius: var(--radius-xl);
   background: var(--panel);
   transition:
-    transform 120ms,
-    border-color 120ms;
+    transform var(--duration-fast),
+    border-color var(--duration-fast),
+    background-color var(--duration-fast);
+}
+
+.drop-target .icon {
+  width: 40px;
+  height: 40px;
+  color: var(--muted);
+  stroke-width: 1.4;
 }
 
 .drop-target strong {
-  font-size: 18px;
+  font-size: var(--fs-xl);
 }
 
 .drop-target span {
   color: var(--muted);
-  font-size: 13px;
+  font-size: var(--fs-sm);
 }
 
 .drop-target.active {
   border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, var(--panel));
   transform: scale(1.02);
+}
+
+.drop-target.active .icon {
+  color: var(--accent-text);
 }

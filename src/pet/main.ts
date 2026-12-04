@@ -1,6 +1,6 @@
 import { emit, listen } from "@tauri-apps/api/event";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
-import { renderpetsettings } from "../shared/pet";
+import { applypetmarkup } from "../shared/pet";
 import { getpetsettings, type PetSettings } from "../shared/settings";
 
 /** Rust(pet.rs)가 보내는 표시 상태 */
@@ -12,9 +12,9 @@ interface PetView {
 const petwindow = getCurrentWebviewWindow();
 const petel = document.getElementById("pet")!;
 
-/** 설정값(종류, 색상, 내 이미지)으로 펫 그림을 다시 그린다. */
+/** 설정값(종류, 색상, 내 이미지)으로 펫 그림을 다시 그린다. (로드 실패 시 고양이로 대체) */
 async function applypet(pet: PetSettings) {
-  petel.innerHTML = await renderpetsettings(pet);
+  await applypetmarkup(petel, pet);
 }
 
 getpetsettings().then(applypet);

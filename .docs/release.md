@@ -2,15 +2,15 @@
 
 ## 1. 자동 빌드 파이프라인 (`.github/workflows/release.yml`)
 * **트리거:** `v*` 태그 푸시 또는 GitHub Actions 화면에서 수동 실행(`workflow_dispatch`)
-* **산출물:**
+* **산출물:** *(v0.1은 Windows만 지원하므로 macOS 빌드는 중단됨)*
   | 플랫폼 | 러너 | 사용자에게 건넬 파일 |
   | :--- | :--- | :--- |
   | Windows | `windows-latest` | `Wobble_X.Y.Z_x64-setup.exe` (NSIS, 관리자 권한 불필요) |
-  | macOS (Apple Silicon + Intel) | `macos-latest` + `universal-apple-darwin` | `Wobble_X.Y.Z_universal.dmg` |
-* 번들 대상은 `tauri.conf.json`의 `bundle.targets: ["nsis", "dmg"]`로 제한한다. (`.msi`·`.app` 등 미생성)
+  | macOS (Apple Silicon + Intel) | *(v0.1 빌드 중단)* | `Wobble_X.Y.Z_universal.dmg` (추후 지원 시 재개) |
+* 번들 대상은 `tauri.conf.json`의 `bundle.targets: ["nsis", "dmg"]`로 유지한다. (Windows 작업에서는 `.exe`만 생성되며, macOS 행은 `.github/workflows/release.yml`에서 제외함)
 * macOS는 `bundle.macOS.signingIdentity: "-"`로 임시(ad-hoc) 서명한다. 정식 서명이 아니지만 미서명 앱의 "손상되었기 때문에 열 수 없습니다" 차단을 줄인다.
 * Windows의 `src-tauri/target/release/wobble.exe` 단독 실행도 가능하나(프론트엔드·모델 내장), 자동 시작이 exe 경로를 등록하므로 파일 이동 시 깨지고 제거 기능이 없다. 배포는 setup.exe를 쓴다.
-* macOS 빌드는 Windows에서 할 수 없으므로 CI(또는 Mac)에서만 만든다.
+* macOS 빌드는 Windows에서 할 수 없으므로 CI(또는 Mac)에서만 만든다(v0.1은 중단).
 * 빌드가 끝나면 `Wobble vX.Y.Z` 이름의 **릴리스 초안**이 만들어지고 설치 파일이 Assets에 올라간다. 내용을 확인한 뒤 직접 "Publish"한다.
 * 태그 이름은 `tauri.conf.json`의 `version`으로 정해진다(`v__VERSION__`).
 

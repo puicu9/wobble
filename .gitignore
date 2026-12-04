@@ -17,11 +17,22 @@ dist-ssr
 !.vscode/extensions.json
 .idea
 .DS_Store
+Thumbs.db
+desktop.ini
 *.suo
 *.ntvs*
 *.njsproj
 *.sln
 *.sw?
 
-# 개인 테스트 자료 (사진 등)
+# 환경 변수 및 인증서/키 파일
+.env
+.env.*
+*.pfx
+*.p12
+*.key
+*.pem
+
+# 개인 테스트 자료 및 내부 팀 문서
 .temp/
+.docs/team/

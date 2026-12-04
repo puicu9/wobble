@@ -140,3 +140,35 @@ export async function renderpetsettings(pet: PetSettings): Promise<string> {
   }
   return renderpet(pet.pet_kind === "image" ? "cat" : pet.pet_kind, pet.pet_color);
 }
+
+const applyseq = new WeakMap<HTMLElement, number>();
+
+/**
+ * 펫 요소에 설정값 마크업을 반영한다. (펫 창·미리보기 공용)
+ * 내 이미지 로드에 실패하면 기본 고양이로 대체하고 onimageerror를 호출한다. (V6)
+ */
+export async function applypetmarkup(
+  el: HTMLElement,
+  pet: PetSettings,
+  onimageerror?: () => void,
+): Promise<void> {
+  const seq = (applyseq.get(el) ?? 0) + 1;
+  applyseq.set(el, seq);
+
+  const markup = await renderpetsettings(pet);
+  if (applyseq.get(el) !== seq) return;
+
+  el.innerHTML = markup;
+  if (pet.pet_kind === "image" && pet.pet_image_file) {
+    const img = el.querySelector<HTMLImageElement>("img.pet-image");
+    img?.addEventListener(
+      "error",
+      () => {
+        if (applyseq.get(el) !== seq) return;
+        el.innerHTML = renderpet("cat", pet.pet_color);
+        onimageerror?.();
+      },
+      { once: true },
+    );
+  }
+}

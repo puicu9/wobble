@@ -44,6 +44,22 @@ fn save_image(app: &AppHandle, request: &Request<'_>, prefix: &str) -> Result<St
     store_image(app, data, ext, prefix)
 }
 
+/// 파일 앞부분 시그니처(매직 바이트)가 확장자에 맞는 이미지 형식인지 확인한다. (V5)
+pub(crate) fn validate_image_bytes(data: &[u8], ext: &str) -> Result<(), String> {
+    let valid = match ext.to_ascii_lowercase().as_str() {
+        "png" => data.starts_with(b"\x89PNG\r\n\x1a\n"),
+        "jpg" | "jpeg" => data.starts_with(&[0xFF, 0xD8, 0xFF]),
+        "gif" => data.starts_with(b"GIF87a") || data.starts_with(b"GIF89a"),
+        "webp" => data.len() >= 12 && &data[0..4] == b"RIFF" && &data[8..12] == b"WEBP",
+        _ => false,
+    };
+    if valid {
+        Ok(())
+    } else {
+        Err("이미지 파일이 손상되었거나 형식이 맞지 않습니다.".into())
+    }
+}
+
 /// 이미지를 접두사별로 1개만 유지하며 저장하고 파일명을 반환한다. (커맨드·프리셋 공통)
 pub fn store_image(app: &AppHandle, data: &[u8], ext: &str, prefix: &str) -> Result<String, String> {
     if data.is_empty() || data.len() > MAX_IMAGE_BYTES {
@@ -53,6 +69,7 @@ pub fn store_image(app: &AppHandle, data: &[u8], ext: &str, prefix: &str) -> Res
     if !IMAGE_EXTS.contains(&ext.as_str()) {
         return Err("PNG, WebP, GIF, JPG 이미지만 사용할 수 있습니다.".into());
     }
+    validate_image_bytes(data, &ext)?;
 
     let dir = cursor_dir(app)?;
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -89,4 +106,55 @@ fn cursor_dir(app: &AppHandle) -> Result<PathBuf, String> {
         .app_data_dir()
         .map(|dir| dir.join(CURSOR_DIR))
         .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn valid_signatures_pass() {
+        assert!(validate_image_bytes(b"\x89PNG\r\n\x1a\nrest", "png").is_ok());
+        assert!(validate_image_bytes(b"\x89PNG\r\n\x1a\nrest", "PNG").is_ok());
+        assert!(validate_image_bytes(&[0xFF, 0xD8, 0xFF, 0xE0], "jpg").is_ok());
+        assert!(validate_image_bytes(&[0xFF, 0xD8, 0xFF, 0xE1], "jpeg").is_ok());
+        assert!(validate_image_bytes(b"GIF87a...", "gif").is_ok());
+        assert!(validate_image_bytes(b"GIF89a...", "gif").is_ok());
+        assert!(validate_image_bytes(b"RIFF\x00\x00\x00\x00WEBP", "webp").is_ok());
+    }
+
+    #[test]
+    fn corrupted_or_mismatched_signatures_fail_with_e3() {
+        let expected = "이미지 파일이 손상되었거나 형식이 맞지 않습니다.";
+        assert_eq!(
+            validate_image_bytes(b"not a png", "png").unwrap_err(),
+            expected
+        );
+        assert_eq!(
+            validate_image_bytes(b"\x89PNG\r\n\x1a\n", "jpg").unwrap_err(),
+            expected
+        );
+        assert_eq!(
+            validate_image_bytes(b"RIFF\x00\x00\x00\x00WAVE", "webp").unwrap_err(),
+            expected
+        );
+        assert_eq!(
+            validate_image_bytes(b"RIFF\x00\x00\x00", "webp").unwrap_err(),
+            expected
+        );
+        assert_eq!(
+            validate_image_bytes(b"GIF86a", "gif").unwrap_err(),
+            expected
+        );
+    }
+
+    #[test]
+    fn safe_file_name_checks() {
+        assert!(is_safe_file_name("cursor-123.png"));
+        assert!(!is_safe_file_name(""));
+        assert!(!is_safe_file_name("../evil.png"));
+        assert!(!is_safe_file_name("..\\..\\evil.png"));
+        assert!(!is_safe_file_name("sub/cursor.png"));
+        assert!(!is_safe_file_name("sub\\cursor.png"));
+    }
 }

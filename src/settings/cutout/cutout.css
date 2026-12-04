@@ -1,13 +1,15 @@
 /* 누끼 편집 창 전용 */
 
-/* 편집 영역: 사진 비율을 유지하며 최대 480x360에 맞춤 */
+/* 편집 영역: 사진 비율을 유지하며 최대 480x340에 맞춤 */
 .cutout-stage {
+  position: relative;
   width: 480px;
-  height: 360px;
+  height: 340px;
   display: flex;
   align-items: center;
   justify-content: center;
-  border-radius: 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
   overflow: hidden;
 }
 
@@ -18,21 +20,79 @@
   touch-action: none;
 }
 
-/* 도구 선택(왼쪽)과 되돌리기 버튼(오른쪽) 한 줄 배치 */
+/* 캔버스 위 브러시 크기 원 표시 */
+.brush-ring {
+  position: absolute;
+  border-radius: 50%;
+  border: 2px solid #fff;
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 0.6);
+  pointer-events: none;
+}
+
+/* 자동 누끼 불러오는 중 덮개 */
+.stage-loading {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-3);
+  background: color-mix(in srgb, var(--panel) 72%, transparent);
+  backdrop-filter: blur(2px);
+  font-size: var(--fs-sm);
+}
+
+.spinner {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  border: 3px solid var(--border);
+  border-top-color: var(--accent);
+  animation: wobble-spin 0.9s linear infinite;
+}
+
+.progress {
+  width: 200px;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--border);
+  overflow: hidden;
+}
+
+.progress::before {
+  content: "";
+  display: block;
+  width: 40%;
+  height: 100%;
+  background: var(--accent);
+  animation: cutout-indet 1.2s var(--ease-standard) infinite;
+}
+
+@keyframes cutout-indet {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(250%);
+  }
+}
+
+/* 도구 줄: 브러시 분절 버튼 | 크기 슬라이더 | 되돌리기·다시 실행 */
 .cutout-toolbar {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: var(--space-3);
+  margin-top: var(--space-2);
 }
 
-.cutout-history {
+.cutout-toolbar .history {
   display: flex;
-  gap: 6px;
+  gap: var(--space-1);
 }
 
-.cutout-tools {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin-top: 8px;
+.cutout-toolbar .field {
+  flex: 1;
+  grid-template-columns: auto 1fr 36px;
 }

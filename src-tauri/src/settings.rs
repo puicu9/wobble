@@ -1,8 +1,10 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_store::StoreExt;
 
@@ -13,8 +15,10 @@ use crate::spotlight;
 const STORE_FILE: &str = "settings.json";
 const STORE_KEY: &str = "settings";
 const PET_STORE_KEY: &str = "pet";
+const FIRST_RUN_KEY: &str = "first_run_done";
 const CURSOR_SHAPES: [&str; 4] = ["ring", "target", "crosshair", "arrow"];
 const CURSOR_MODES: [&str; 3] = ["shape", "emoji", "image"];
+#[allow(dead_code)]
 const EMOJI_STYLES: [&str; 2] = ["single", "cycle"];
 const CHARACTER_ORDERS: [&str; 2] = ["sequence", "random"];
 const CHARACTER_CYCLES: [&str; 2] = ["shake", "timer"];
@@ -130,9 +134,8 @@ impl AppSettings {
         if !is_hex_color(&self.stroke_color) {
             self.stroke_color = defaults.stroke_color;
         }
-        if !EMOJI_STYLES.contains(&self.emoji_style.as_str()) {
-            self.emoji_style = defaults.emoji_style;
-        }
+        // v0.1에서는 캐릭터 순환을 숨기므로 기존 "cycle"·"character" 저장값도 항상 "single"로 고정
+        self.emoji_style = defaults.emoji_style;
         // 이모지는 결합 문자를 고려해 1~16자만 허용
         let emoji = self.emoji.trim().to_string();
         let emoji_len = emoji.chars().count();
@@ -285,6 +288,40 @@ impl SettingsState {
     }
 }
 
+/// 첫 실행 자동 열기 때만 설정 창에 안내 배너를 띄우기 위한 일회성 상태
+pub struct FirstRunBannerState(AtomicBool);
+
+impl FirstRunBannerState {
+    pub fn new(show: bool) -> Self {
+        Self(AtomicBool::new(show))
+    }
+}
+
+/// 저장된 first_run_done 값이 bool true일 때만 첫 실행 완료로 판단한다. (V14)
+pub(crate) fn is_first_run_value(value: Option<&Value>) -> bool {
+    !matches!(value, Some(Value::Bool(true)))
+}
+
+/// 첫 실행 여부를 확인한다. 키가 없거나 bool true가 아니면 첫 실행으로 본다. (V14)
+pub fn is_first_run(app: &AppHandle) -> bool {
+    let value = app
+        .store(STORE_FILE)
+        .ok()
+        .and_then(|store| store.get(FIRST_RUN_KEY));
+    is_first_run_value(value.as_ref())
+}
+
+/// 첫 실행 완료 여부를 최상위 키로 저장한다. (settings·pet과 분리해 커서 설정 저장과 섞이지 않게 유지)
+pub fn mark_first_run_done(app: &AppHandle) -> Result<(), String> {
+    write_store(app, FIRST_RUN_KEY, &true)
+}
+
+/// 첫 실행 안내 배너 표시 여부를 1회 조회하고 소비한다.
+#[tauri::command]
+pub fn take_first_run_banner(state: State<'_, FirstRunBannerState>) -> bool {
+    state.0.swap(false, Ordering::SeqCst)
+}
+
 /// 저장된 설정을 불러온다. 저장값이 없거나 읽기에 실패하면 기본값을 사용한다.
 pub fn load(app: &AppHandle) -> AppSettings {
     read_store::<AppSettings>(app, STORE_KEY).normalized()
@@ -398,4 +435,134 @@ pub(crate) fn write_store<T: Serialize>(
 /// #rrggbb 형식 색상인지 검사한다.
 fn is_hex_color(value: &str) -> bool {
     value.len() == 7 && value.starts_with('#') && value[1..].chars().all(|c| c.is_ascii_hexdigit())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn app_settings_normalized_clamps_and_sanitizes() {
+        let dirty = AppSettings {
+            cursor_mode: "invalid".into(),
+            cursor_shape: "star".into(),
+            cursor_size: 999,
+            fill_color: "red".into(),
+            fill_opacity: 2.5,
+            stroke_color: "#123".into(),
+            stroke_width: -3.0,
+            emoji_style: "cycle".into(),
+            emoji: "   ".into(),
+            image_file: "..\\..\\evil.png".into(),
+            character_order: "chaos".into(),
+            character_cycle: "always".into(),
+            character_interval_ms: 50,
+            hotspot: "bottom".into(),
+            sensitivity: 99,
+            hold_ms: 50,
+            real_cursor: "blink".into(),
+            spotlight_shortcut: "   ".into(),
+            spotlight_radius: 10,
+            spotlight_dim: 5.0,
+            click_ripple: "yes".into(),
+            ripple_color: "#12".into(),
+        };
+        let norm = dirty.normalized();
+        assert_eq!(norm.cursor_mode, "shape");
+        assert_eq!(norm.cursor_shape, "ring");
+        assert_eq!(norm.cursor_size, 256);
+        assert_eq!(norm.fill_color, "#ffc800");
+        assert_eq!(norm.fill_opacity, 1.0);
+        assert_eq!(norm.stroke_color, "#ff9800");
+        assert_eq!(norm.stroke_width, 0.0);
+        assert_eq!(norm.emoji_style, "single");
+        assert_eq!(norm.emoji, "🐶");
+        assert_eq!(norm.image_file, "");
+        assert_eq!(norm.character_order, "sequence");
+        assert_eq!(norm.character_cycle, "shake");
+        assert_eq!(norm.character_interval_ms, 200);
+        assert_eq!(norm.hotspot, "center");
+        assert_eq!(norm.sensitivity, 10);
+        assert_eq!(norm.hold_ms, 300);
+        assert_eq!(norm.real_cursor, "hide");
+        assert_eq!(norm.spotlight_shortcut, "Ctrl+Alt+F");
+        assert_eq!(norm.spotlight_radius, 80);
+        assert_eq!(norm.spotlight_dim, 0.9);
+        assert_eq!(norm.click_ripple, "off");
+        assert_eq!(norm.ripple_color, "#ff9800");
+    }
+
+    #[test]
+    fn app_settings_preserves_emoji_when_forcing_single_and_validates_length() {
+        let cycled = AppSettings {
+            cursor_mode: "emoji".into(),
+            emoji_style: "cycle".into(),
+            emoji: " 🦄 ".into(),
+            ..Default::default()
+        }
+        .normalized();
+        assert_eq!(cycled.emoji_style, "single");
+        assert_eq!(cycled.emoji, "🦄");
+
+        let legacy_char = AppSettings {
+            cursor_mode: "character".into(),
+            emoji: "🐱".into(),
+            ..Default::default()
+        }
+        .normalized();
+        assert_eq!(legacy_char.cursor_mode, "emoji");
+        assert_eq!(legacy_char.emoji_style, "single");
+        assert_eq!(legacy_char.emoji, "🐱");
+
+        let too_long = AppSettings {
+            emoji: "🐶".repeat(17),
+            ..Default::default()
+        }
+        .normalized();
+        assert_eq!(too_long.emoji, "🐶");
+    }
+
+    #[test]
+    fn pet_settings_normalized_clamps_and_sanitizes() {
+        let dirty = PetSettings {
+            pet_enabled: true,
+            pet_kind: "pikachu".into(),
+            pet_color: "brown".into(),
+            pet_size: 500,
+            pet_speed: 0,
+            pet_follow_shake: false,
+            pet_image_file: "../../secret.png".into(),
+            pet_hide_fullscreen: true,
+        };
+        let norm = dirty.normalized();
+        assert_eq!(norm.pet_kind, "cat");
+        assert_eq!(norm.pet_color, "#f4a259");
+        assert_eq!(norm.pet_size, 160);
+        assert_eq!(norm.pet_speed, 1);
+        assert_eq!(norm.pet_image_file, "");
+
+        let valid = PetSettings {
+            pet_kind: "image".into(),
+            pet_color: "#7a5230".into(),
+            pet_size: 48,
+            pet_speed: 10,
+            pet_image_file: "pet-123.png".into(),
+            ..Default::default()
+        }
+        .normalized();
+        assert_eq!(valid.pet_kind, "image");
+        assert_eq!(valid.pet_color, "#7a5230");
+        assert_eq!(valid.pet_image_file, "pet-123.png");
+    }
+
+    #[test]
+    fn first_run_value_accepts_only_bool_true_as_done() {
+        assert!(is_first_run_value(None));
+        assert!(is_first_run_value(Some(&json!(false))));
+        assert!(is_first_run_value(Some(&json!("true"))));
+        assert!(is_first_run_value(Some(&json!(1))));
+        assert!(is_first_run_value(Some(&Value::Null)));
+        assert!(!is_first_run_value(Some(&json!(true))));
+    }
 }

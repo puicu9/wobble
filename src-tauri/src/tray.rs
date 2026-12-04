@@ -1,6 +1,6 @@
-use tauri::menu::{CheckMenuItem, IsMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
+use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Listener, Manager, Wry};
+use tauri::{AppHandle, Listener, Manager};
 use tauri_plugin_autostart::ManagerExt;
 
 use crate::app_icon;
@@ -8,12 +8,8 @@ use crate::overlay;
 use crate::settings::{self, SettingsState};
 
 const SETTINGS_LABEL: &str = "settings";
-const ICON_ID_PREFIX: &str = "icon:";
 
-/// 아이콘 하위 메뉴 항목 (설정 창에서 바꿀 때도 체크 표시를 맞추기 위해 전역 상태로 보관)
-struct IconMenuState(Vec<CheckMenuItem<Wry>>);
-
-/// 트레이 아이콘과 메뉴(설정 열기, 일시정지, 펫 보이기, 자동 실행, 아이콘, 종료)를 등록한다.
+/// 트레이 아이콘과 메뉴(설정 열기, 일시정지, 펫 보이기, 자동 실행, 종료)를 등록한다.
 pub fn init(app: &AppHandle) -> tauri::Result<()> {
     let settings_item = MenuItem::with_id(app, "settings", "설정 열기", true, None::<&str>)?;
     let pause_item = CheckMenuItem::with_id(app, "pause", "일시정지", true, false, None::<&str>)?;
@@ -37,21 +33,7 @@ pub fn init(app: &AppHandle) -> tauri::Result<()> {
         autostart_on,
         None::<&str>,
     )?;
-    // 아이콘 선택 하위 메뉴 (라디오처럼 하나만 체크)
     let icon_key = app_icon::load(app);
-    let icon_items = app_icon::ICONS
-        .iter()
-        .map(|(key, label)| {
-            let item_id = format!("{ICON_ID_PREFIX}{key}");
-            CheckMenuItem::with_id(app, item_id, *label, true, *key == icon_key, None::<&str>)
-        })
-        .collect::<tauri::Result<Vec<_>>>()?;
-    let icon_refs: Vec<&dyn IsMenuItem<Wry>> = icon_items
-        .iter()
-        .map(|item| item as &dyn IsMenuItem<Wry>)
-        .collect();
-    let icon_menu = Submenu::with_items(app, "아이콘", true, &icon_refs)?;
-    app.manage(IconMenuState(icon_items.clone()));
     let separator = PredefinedMenuItem::separator(app)?;
     let quit_item = MenuItem::with_id(app, "quit", "종료", true, None::<&str>)?;
     let menu = Menu::with_items(
@@ -61,7 +43,6 @@ pub fn init(app: &AppHandle) -> tauri::Result<()> {
             &pause_item,
             &pet_item,
             &autostart_item,
-            &icon_menu,
             &separator,
             &quit_item,
         ],
@@ -83,13 +64,7 @@ pub fn init(app: &AppHandle) -> tauri::Result<()> {
             }
             "autostart" => set_autostart(app, autostart_item.is_checked().unwrap_or(false)),
             "quit" => app.exit(0),
-            item_id => {
-                if let Some(selected_key) = item_id.strip_prefix(ICON_ID_PREFIX) {
-                    if let Err(e) = app_icon::select(app, selected_key) {
-                        eprintln!("아이콘 변경 실패: {e}");
-                    }
-                }
-            }
+            _ => {}
         })
         .on_tray_icon_event(|tray, event| {
             // 트레이 아이콘을 왼쪽 클릭하면 설정 창 열기
@@ -109,16 +84,8 @@ pub fn init(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
-/// 아이콘 메뉴에서 선택된 항목만 체크한다. (트레이 메뉴·설정 창 공통, app_icon::select에서 호출)
-pub fn check_icon(app: &AppHandle, icon_key: &str) {
-    let Some(state) = app.try_state::<IconMenuState>() else {
-        return;
-    };
-    let selected_id = format!("{ICON_ID_PREFIX}{icon_key}");
-    for item in &state.0 {
-        let _ = item.set_checked(item.id().as_ref() == selected_id);
-    }
-}
+/// 아이콘 메뉴에서 선택된 항목만 체크한다. (v0.1에서는 트레이 아이콘 하위 메뉴를 숨겨 미사용)
+pub fn check_icon(_app: &AppHandle, _icon_key: &str) {}
 
 /// OS 시작 시 자동 실행을 켜거나 끈다. (실패 시 로그만 남김)
 fn set_autostart(app: &AppHandle, enabled: bool) {

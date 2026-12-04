@@ -1,23 +1,124 @@
-/* 공통 테마: 색상 변수, 다크 모드, 기본 글꼴 */
+/* ==========================================================================
+   Wobble 디자인 토큰 (안 A "누룽이 오렌지" + 시스템 글꼴, D2 확정)
+   - 라이트/다크는 light-dark()로 정의한다.
+   ========================================================================== */
+
 :root {
   color-scheme: light dark;
-  font-family: system-ui, "Segoe UI", "Malgun Gothic", sans-serif;
-  font-size: 14px;
-  --bg: #f6f6f6;
-  --panel: #ffffff;
-  --border: #dddddd;
-  --text: #222222;
-  --muted: #777777;
-  --accent: #ff9800;
+
+  /* ---------- 1. 브랜드 ('헤헤 누룽이' 아이콘의 주황·크림·고동색) ---------- */
+  --brand-50: #fff6ea;
+  --brand-100: #ffe9cc;
+  --brand-200: #ffd399;
+  --brand-300: #ffba5c;
+  --brand-400: #ffa02e;
+  --brand-500: #f28a12;
+  --brand-600: #d16f05;
+  --brand-700: #a85604;
+  --brand-800: #7a3f06;
+  --brand-900: #3b2820;
+
+  /* 강조색 */
+  --accent: light-dark(var(--brand-500), #ffa53d);
+  --accent-hover: light-dark(#df7c09, #ffb861);
+  --accent-soft: light-dark(#fff0db, rgb(255 165 61 / 0.16));
+  --accent-text: light-dark(#b35a00, #ffb15c);
+  --on-accent: #2b1a0e;
+
+  /* ---------- 2. 중립 ---------- */
+  --bg: light-dark(#f7f5f2, #1c1a18);
+  --panel: light-dark(#ffffff, #262320);
+  --surface-2: light-dark(#f0ede8, #2f2b27);
+  --border: light-dark(#e2ddd5, #3a3530);
+  --border-strong: light-dark(#cfc8bd, #4d4640);
+  --text: light-dark(#231f1b, #f2eee9);
+  --muted: light-dark(#6e665d, #a69d93);
+  --scrim: rgb(0 0 0 / 0.45);
+
+  /* ---------- 3. 상태 ---------- */
+  --success: light-dark(#1e8a4c, #4acb7f);
+  --success-soft: light-dark(#e6f5ec, rgb(74 203 127 / 0.14));
+  --success-border: light-dark(#a8ddbe, rgb(74 203 127 / 0.4));
+
+  --warning: light-dark(#8a5a00, #f5c542);
+  --warning-soft: light-dark(#fff6d6, rgb(245 197 66 / 0.14));
+  --warning-border: light-dark(#f0d78a, rgb(245 197 66 / 0.4));
+
+  --danger: light-dark(#c62828, #ff6b6b);
+  --danger-soft: light-dark(#fdecec, rgb(255 107 107 / 0.14));
+  --danger-border: light-dark(#f3b8b8, rgb(255 107 107 / 0.4));
+
+  --info: light-dark(#2563c9, #7aa7ff);
+  --info-soft: light-dark(#eaf1fd, rgb(122 167 255 / 0.14));
+  --info-border: light-dark(#b7cdf3, rgb(122 167 255 / 0.4));
+
+  /* 키보드 포커스 표시 */
+  --focus-ring: 0 0 0 3px color-mix(in srgb, var(--accent) 45%, transparent);
+
+  /* ---------- 4. 글꼴 (오프라인 앱: OS 내장 시스템 글꼴만 사용) ---------- */
+  --font-ui: system-ui, "Segoe UI Variable Text", "Segoe UI", "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
+  --font-mono: ui-monospace, "Cascadia Mono", Consolas, "D2Coding", monospace;
+  --font-emoji: "Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji", sans-serif;
+
+  /* ---------- 5. 글자 크기·굵기·줄 간격 ---------- */
+  --fs-xs: 12px;
+  --fs-sm: 13px;
+  --fs-md: 14px;
+  --fs-lg: 16px;
+  --fs-xl: 18px;
+  --fs-2xl: 22px;
+  --fw-regular: 400;
+  --fw-semibold: 600;
+  --lh-tight: 1.25;
+  --lh-normal: 1.5;
+
+  /* ---------- 6. 간격 ---------- */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+
+  /* ---------- 7. 모서리 ---------- */
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-xl: 16px;
+  --radius-full: 999px;
+
+  /* ---------- 8. 그림자 ---------- */
+  --shadow-sm: 0 1px 2px light-dark(rgb(35 31 27 / 0.06), rgb(0 0 0 / 0.3));
+  --shadow-md: 0 6px 16px light-dark(rgb(35 31 27 / 0.14), rgb(0 0 0 / 0.45));
+  --shadow-lg: 0 12px 40px light-dark(rgb(0 0 0 / 0.25), rgb(0 0 0 / 0.55));
+
+  /* ---------- 9. 모션 ---------- */
+  --duration-fast: 120ms;
+  --duration-base: 200ms;
+  --duration-slow: 320ms;
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --ease-out: cubic-bezier(0, 0, 0.2, 1);
+  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --toast-duration: 3000ms;
+
+  /* ---------- 10. 배치 ---------- */
+  --window-w: 760px;
+  --window-h: 640px;
+  --preview-size: 256px;
+  --field-label-w: 110px;
+  --field-value-w: 56px;
+  --thumb-size: 48px;
+
+  font-family: var(--font-ui);
+  font-size: var(--fs-md);
+  line-height: var(--lh-normal);
 }
 
-@media (prefers-color-scheme: dark) {
+@media (prefers-reduced-motion: reduce) {
   :root {
-    --bg: #1f1f1f;
-    --panel: #2a2a2a;
-    --border: #3a3a3a;
-    --text: #eeeeee;
-    --muted: #999999;
+    --duration-fast: 0ms;
+    --duration-base: 0ms;
+    --duration-slow: 0ms;
   }
 }
 

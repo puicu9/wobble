@@ -93,3 +93,24 @@ export function exportpreset(path: string): Promise<void> {
 export function importpreset(path: string): Promise<AppSettings> {
   return invoke("import_preset", { path });
 }
+
+/** 첫 실행 자동 열기 안내 배너 표시 여부를 1회 조회·소비한다. */
+export function takefirstrunbanner(): Promise<boolean> {
+  return invoke("take_first_run_banner");
+}
+
+const OUTPUT_FORMATS: Partial<Record<string, (value: number) => string>> = {
+  px: (value) => `${value}px`,
+  pct: (value) => `${Math.round(value * 100)}%`,
+  sec: (value) => `${(value / 1000).toFixed(1)}초`,
+};
+
+/** 폼 내 output[data-for] 요소의 값을 단위(px·%·초·hex)에 맞춰 표시한다. */
+export function formatoutputs(form: HTMLFormElement, values: object): void {
+  const record = values as Record<string, unknown>;
+  form.querySelectorAll<HTMLOutputElement>("output[data-for]").forEach((outputel) => {
+    const raw = record[outputel.dataset.for ?? ""];
+    const formatter = OUTPUT_FORMATS[outputel.dataset.format ?? ""];
+    outputel.textContent = formatter && typeof raw === "number" ? formatter(raw) : String(raw ?? "");
+  });
+}

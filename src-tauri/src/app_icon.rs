@@ -38,14 +38,9 @@ macro_rules! app_png {
     };
 }
 
-/// 저장된 아이콘 키를 불러온다. 없거나 잘못된 값이면 기본값을 사용한다.
-pub fn load(app: &AppHandle) -> String {
-    let icon_key = settings::read_store::<String>(app, STORE_KEY);
-    if is_valid(&icon_key) {
-        icon_key
-    } else {
-        DEFAULT_ICON.into()
-    }
+/// v0.1에서는 앱 아이콘 변경을 숨기므로 항상 기본 아이콘(n2a, 헤헤 누룽이)을 반환한다.
+pub fn load(_app: &AppHandle) -> String {
+    DEFAULT_ICON.into()
 }
 
 /// 현재 아이콘 조회

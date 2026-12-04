@@ -12,7 +12,7 @@ mod spotlight;
 mod system_cursor;
 mod tray;
 
-use tauri::{Manager, WindowEvent};
+use tauri::{Emitter, Manager, WindowEvent};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -27,6 +27,7 @@ pub fn run() {
             settings::save_settings,
             settings::get_pet_settings,
             settings::save_pet_settings,
+            settings::take_first_run_banner,
             images::save_cursor_image,
             images::save_pet_image,
             app_icon::get_app_icon,
@@ -42,7 +43,9 @@ pub fn run() {
             // 저장된 설정을 불러와 전역 상태로 등록 (오버레이 초기화보다 먼저)
             let loaded = settings::load(app.handle());
             let pet_loaded = settings::load_pet(app.handle());
+            let first_run = settings::is_first_run(app.handle());
             app.manage(settings::SettingsState::new(loaded, pet_loaded));
+            app.manage(settings::FirstRunBannerState::new(first_run));
 
             // 설정 상태 등록 후 창 생성 (창의 첫 invoke가 상태 등록보다 먼저 도착하지 않도록)
             for window_config in app.config().app.windows.clone() {
@@ -61,6 +64,13 @@ pub fn run() {
             ripple::init(app.handle())?;
             // 시스템 트레이 등록
             tray::init(app.handle())?;
+            // 첫 실행이면 설정 창을 1회 열고 곧바로 완료 상태를 저장 (배너를 닫지 않고 창을 닫아도 재실행 시 열리지 않음)
+            if first_run {
+                tray::show_settings(app.handle());
+                if let Err(e) = settings::mark_first_run_done(app.handle()) {
+                    eprintln!("첫 실행 상태 저장 실패: {e}");
+                }
+            }
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -68,6 +78,7 @@ pub fn run() {
             if window.label() == "settings" {
                 if let WindowEvent::CloseRequested { api, .. } = event {
                     api.prevent_close();
+                    let _ = window.emit("settings-hidden", ());
                     let _ = window.hide();
                 }
             }
