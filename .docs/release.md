@@ -3,23 +3,22 @@
 ## 1. 자동 빌드 파이프라인 (`.github/workflows/release.yml`)
 * **트리거:** `v*` 태그 푸시 또는 GitHub Actions 화면에서 수동 실행(`workflow_dispatch`)
 * **산출물:**
-  | 플랫폼 | 러너 | 결과물 |
+  | 플랫폼 | 러너 | 사용자에게 건넬 파일 |
   | :--- | :--- | :--- |
-  | Windows | `windows-latest` | `.msi`, `.exe`(NSIS) |
-  | macOS Apple Silicon | `macos-latest` + `aarch64-apple-darwin` | `.dmg`, `.app.tar.gz` |
-  | macOS Intel | `macos-latest` + `x86_64-apple-darwin` | `.dmg`, `.app.tar.gz` |
+  | Windows | `windows-latest` | `Wobble_X.Y.Z_x64-setup.exe` (NSIS, 관리자 권한 불필요) |
+  | macOS (Apple Silicon + Intel) | `macos-latest` + `universal-apple-darwin` | `Wobble_X.Y.Z_universal.dmg` |
+* 번들 대상은 `tauri.conf.json`의 `bundle.targets: ["nsis", "dmg"]`로 제한한다. (`.msi`·`.app` 등 미생성)
+* macOS는 `bundle.macOS.signingIdentity: "-"`로 임시(ad-hoc) 서명한다. 정식 서명이 아니지만 미서명 앱의 "손상되었기 때문에 열 수 없습니다" 차단을 줄인다.
+* Windows의 `src-tauri/target/release/wobble.exe` 단독 실행도 가능하나(프론트엔드·모델 내장), 자동 시작이 exe 경로를 등록하므로 파일 이동 시 깨지고 제거 기능이 없다. 배포는 setup.exe를 쓴다.
+* macOS 빌드는 Windows에서 할 수 없으므로 CI(또는 Mac)에서만 만든다.
 * 빌드가 끝나면 `Wobble vX.Y.Z` 이름의 **릴리스 초안**이 만들어지고 설치 파일이 Assets에 올라간다. 내용을 확인한 뒤 직접 "Publish"한다.
 * 태그 이름은 `tauri.conf.json`의 `version`으로 정해진다(`v__VERSION__`).
 
 ## 2. 릴리스 절차
 
 ### 2.1. 처음 한 번 (저장소 준비)
-현재 프로젝트 폴더는 git 저장소가 아니므로 먼저 GitHub에 올려야 한다(비공개 저장소도 가능).
+로컬 git 저장소(`main`)는 만들어져 있으므로 GitHub 원격 저장소를 연결해 올린다(비공개 저장소도 가능).
 ```powershell
-git init
-git add .
-git commit -m "Wobble 초기 커밋"
-git branch -M main
 git remote add origin https://github.com/<계정>/wobble.git
 git push -u origin main
 ```
@@ -42,7 +41,7 @@ git push -u origin main
 | OS | 화면 | 사용자 조치 |
 | :--- | :--- | :--- |
 | Windows | SmartScreen "Windows의 PC 보호" 경고 | "추가 정보" → "실행" |
-| macOS | "확인되지 않은 개발자" / "손상되었기 때문에 열 수 없습니다" | Finder에서 우클릭 → 열기, 또는 시스템 설정 → 개인정보 보호 및 보안 → "그래도 열기". 최신 macOS일수록 절차가 번거롭다 |
+| macOS | "확인되지 않은 개발자" / "손상되었기 때문에 열 수 없습니다" | 시스템 설정 → 개인정보 보호 및 보안 → "그래도 열기". "손상됨"이 계속되면 터미널에서 `xattr -cr /Applications/Wobble.app` 실행. 최신 macOS일수록 절차가 번거롭다 |
 
 ### 3.2. Windows 코드 서명
 * **선택지**

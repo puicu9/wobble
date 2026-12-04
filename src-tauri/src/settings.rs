@@ -18,7 +18,7 @@ const CURSOR_MODES: [&str; 3] = ["shape", "emoji", "image"];
 const EMOJI_STYLES: [&str; 2] = ["single", "cycle"];
 const CHARACTER_ORDERS: [&str; 2] = ["sequence", "random"];
 const CHARACTER_CYCLES: [&str; 2] = ["shake", "timer"];
-const PET_KINDS: [&str; 6] = ["cat", "dog", "rabbit", "bear", "fox", "image"];
+const PET_KINDS: [&str; 7] = ["cat", "dog", "rabbit", "bear", "fox", "panda", "image"];
 const HOTSPOTS: [&str; 2] = ["center", "top-left"];
 const REAL_CURSORS: [&str; 2] = ["hide", "show"];
 const TOGGLES: [&str; 2] = ["on", "off"];
@@ -186,7 +186,7 @@ impl AppSettings {
 pub struct PetSettings {
     /// 펫 표시 여부
     pub pet_enabled: bool,
-    /// 캐릭터 종류 (cat | dog | rabbit | bear | fox)
+    /// 캐릭터 종류 (cat | dog | rabbit | bear | fox | panda)
     pub pet_kind: String,
     /// 털 색상 (#rrggbb, 음영은 이 색에서 자동 계산)
     pub pet_color: String,

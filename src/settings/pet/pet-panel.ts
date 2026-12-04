@@ -17,6 +17,7 @@ const PET_KINDS: { id: PetSettings["pet_kind"]; name: string }[] = [
   { id: "rabbit", name: "토끼" },
   { id: "bear", name: "곰" },
   { id: "fox", name: "여우" },
+  { id: "panda", name: "판다" },
   { id: "image", name: "내 이미지" },
 ];
 const SAVE_DELAY_MS = 150; // 슬라이더 드래그 중 과도한 저장 방지

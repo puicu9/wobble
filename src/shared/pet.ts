@@ -1,11 +1,11 @@
-import { buildpetpalette, renderanimalparts, type PetPalette } from "./animals";
+import { buildkindpalette, renderanimalparts, type PetPalette } from "./animals";
 import { imageurl } from "./cursor";
 import type { PetKind, PetSettings } from "./settings";
 
 /** 잠잘 때만 보이는 Zzz (좌우 반전 영향을 받지 않도록 svg·img 밖에 둠) */
 const ZZZ = `<span class="pet-zzz">Zz</span>`;
 
-/** clipPath ID 충돌 방지용 시퀀스 (설정 썸네일 5종과 미리보기가 동시에 렌더될 수 있음) */
+/** clipPath ID 충돌 방지용 시퀀스 (설정 썸네일 6종과 미리보기가 동시에 렌더될 수 있음) */
 let clipseq = 0;
 
 /** 종류별 꼬리 모양 (몸통 뒤쪽에서 시작하며 고양이·여우는 꼬리 끝 크림 무늬를 클리핑으로 깔끔히 채운다) */
@@ -32,25 +32,26 @@ function tail(kind: PetKind, p: PetPalette): string {
       `<path d="${shape}" fill="none" stroke="${p.ink}" stroke-width="${p.sw}" stroke-linecap="round" stroke-linejoin="round" />`
     );
   }
-  const tails: Record<"dog" | "rabbit" | "bear", string> = {
+  const tails: Record<"dog" | "rabbit" | "bear" | "panda", string> = {
     dog:
       `<path d="M28 74 C17 73 12 64 14 54 C15.5 47.5 21.5 48 22.5 53.5 C23 58 20.5 65 29 69 Z" fill="${p.fur}" stroke="${p.ink}" stroke-width="${p.sw}" stroke-linejoin="round" />` +
       `<path class="pet-fx-cheer" d="M9 57 Q7 51 11 46" fill="none" stroke="${p.ink}" stroke-width="${p.swmid}" stroke-linecap="round" />`,
     rabbit: `<path d="M25 75 C21 71 15 73 15 77 C11 79.5 11 85 15.5 86.5 C17.5 90 23.5 90 25.5 86 C27 82 27 77 25 75 Z" fill="${p.cream}" stroke="${p.ink}" stroke-width="${p.sw}" stroke-linejoin="round" />`,
     bear: `<path d="M25 76 C18 74 14 79 16 84 C18 88 24 88 26 83 Z" fill="${p.furshade}" stroke="${p.ink}" stroke-width="${p.sw}" stroke-linejoin="round" />`,
+    panda: `<path d="M25 76 C18 74 14 79 16 84 C18 88 24 88 26 83 Z" fill="${p.fur}" stroke="${p.ink}" stroke-width="${p.sw}" stroke-linejoin="round" />`,
   };
   return tails[kind];
 }
 
 /** 가까운 쪽 다리 (어깨 경계선 없이 몸통과 자연스럽게 이어지는 오픈 아웃라인 + 발가락 선) */
-function nearleg(x: number, p: PetPalette, isfox: boolean): string {
+function nearleg(x: number, p: PetPalette, isfox: boolean, fill: string = p.fur): string {
   const outline = `M${x} 79 C${x - 0.8} 85.5 ${x - 0.3} 91.5 ${x + 1.4} 94.6 C${x + 2.8} 96.5 ${x + 8.3} 96.5 ${x + 9.4} 94 C${x + 10} 91 ${x + 8.5} 85 ${x + 7} 79`;
   const closed = `${outline} Q${x + 3.5} 77 ${x} 79 Z`;
   const sock = isfox
     ? `<path d="M${x + 0.3} 87.5 Q${x + 4.5} 89 ${x + 8.7} 87.5 L${x + 9.4} 94 C${x + 8.3} 96.5 ${x + 2.8} 96.5 ${x + 1.4} 94.6 Z" fill="${p.furdeep}" />`
     : "";
   return (
-    `<path d="${closed}" fill="${p.fur}" />` +
+    `<path d="${closed}" fill="${fill}" />` +
     sock +
     `<path d="${outline}" fill="none" stroke="${p.ink}" stroke-width="${p.sw}" stroke-linecap="round" stroke-linejoin="round" />` +
     `<path d="M${x + 6.4} 95.3 L${x + 6.4} 92.8" fill="none" stroke="${p.ink}" stroke-width="${p.swmid}" stroke-linecap="round" />`
@@ -66,6 +67,15 @@ function farleg(x: number, p: PetPalette, isfox: boolean): string {
   );
 }
 
+/** 판다 어깨띠 (어깨에서 앞다리로 이어지는 먹색 무늬, 몸통 밖으로 넘치지 않게 클리핑) */
+function pandaband(torso: string, p: PetPalette): string {
+  const cid = `pet-band-clip-${++clipseq}`;
+  return (
+    `<defs><clipPath id="${cid}"><path d="${torso}" /></clipPath></defs>` +
+    `<path d="M44 55 C52 56 60 56 66 58 L60 94 L46 94 C46.5 80 45.5 66 44 55 Z" fill="${p.furdeep}" clip-path="url(#${cid})" />`
+  );
+}
+
 /** 종별 몸통(배 무늬 + 턱 아래 은은한 음영 + 가슴털 포인트) */
 function body(kind: PetKind, p: PetPalette): string {
   const torsopaths: Record<PetKind, string> = {
@@ -74,10 +84,13 @@ function body(kind: PetKind, p: PetPalette): string {
     rabbit: "M34 62 C23 65 21 76 25 85 C29 91 39 92 49 91 C59 90 65 84 64 74 C63 65 56 60 46 61 Z",
     bear: "M33 60 C21 63 19 76 23 85 C27 91 38 92 49 91.5 C61 91 68 85 67 74 C66 63 57 58 46 59 Z",
     fox: "M34 62 C23 64 20 75 24 84 C27 89.5 36 91 48 90.5 C59 90 66 85.5 66 75 C66 65 58 60 47 61 Z",
+    panda: "M33 60 C21 63 19 76 23 85 C27 91 38 92 49 91.5 C61 91 68 85 67 74 C66 63 57 58 46 59 Z",
   };
   const torso = torsopaths[kind] ?? torsopaths.cat;
   const belly =
-    kind === "bear"
+    kind === "panda"
+      ? pandaband(torso, p)
+      : kind === "bear"
       ? `<ellipse cx="53" cy="81" rx="11" ry="8.5" fill="${p.cream}" />`
       : `<path d="M40 89 C45 80 57 78 63 82 C61 87.5 52 90 40 89 Z" fill="${p.cream}" />`;
   const chesttuft =
@@ -99,8 +112,9 @@ function body(kind: PetKind, p: PetPalette): string {
  * viewBox 바닥(y=100) 부근이 바닥선에 닿는다. 다리는 대각선 짝(a/b)으로 묶어 걷기 애니메이션에 사용한다.
  */
 export function renderpet(kind: PetKind, color: string): string {
-  const p = buildpetpalette(color);
+  const p = buildkindpalette(kind, color);
   const isfox = kind === "fox";
+  const nearfill = kind === "panda" ? p.furdeep : p.fur; // 판다 앞다리는 먹색
 
   return (
     `<svg viewBox="0 0 100 100" overflow="visible">` +
@@ -111,8 +125,8 @@ export function renderpet(kind: PetKind, color: string): string {
     `<g class="pet-leg pet-leg-a">${farleg(32, p, isfox)}</g>` +
     body(kind, p) +
     // 앞쪽(가까운 쪽) 다리: 앞다리 a / 뒷다리 b
-    `<g class="pet-leg pet-leg-a">${nearleg(48, p, isfox)}</g>` +
-    `<g class="pet-leg pet-leg-b">${nearleg(27, p, isfox)}</g>` +
+    `<g class="pet-leg pet-leg-a">${nearleg(48, p, isfox, nearfill)}</g>` +
+    `<g class="pet-leg pet-leg-b">${nearleg(27, p, isfox, nearfill)}</g>` +
     `<g class="pet-head">${renderanimalparts(kind, color, p)}</g>` +
     `</g></svg>` +
     ZZZ

@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 
 /** 펫 동물 종류 */
-export type PetKind = "cat" | "dog" | "rabbit" | "bear" | "fox";
+export type PetKind = "cat" | "dog" | "rabbit" | "bear" | "fox" | "panda";
 
 /** 앱 설정값 (Rust AppSettings와 동일 구조) */
 export interface AppSettings {

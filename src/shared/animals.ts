@@ -77,14 +77,29 @@ export function buildpetpalette(color: string, strokewidth: number = DEFAULT_STR
   };
 }
 
+/** 판다 흰 털 색 (털 색상 설정과 무관하게 고정) */
+const PANDA_FUR = "#F7F4EF";
+
+/** 종류에 맞는 팔레트를 만든다. 판다는 흰 털 + 먹색 무늬로 고정하고, 나머지는 털 색상을 따른다. */
+export function buildkindpalette(kind: PetKind, color: string): PetPalette {
+  if (kind !== "panda") return buildpetpalette(color);
+  return {
+    ...buildpetpalette(PANDA_FUR),
+    ink: "#2E2624", // 선·눈은 무늬보다 진하게 해 눈동자가 묻히지 않게
+    furdeep: "#4A403C", // 귀·눈 무늬·앞다리·어깨띠
+    farleg: "#3B3330", // 먼 쪽 다리는 한 톤 더 어둡게
+  };
+}
+
 /** 종별 코·눈·입과 상태별 표정 레이어(대기 깜빡임·잠자기·환호·어지러움·잡힘) */
 function renderexpressions(kind: PetKind, p: PetPalette): string {
   const isbear = kind === "bear";
+  const isround = isbear || kind === "panda"; // 곰·판다는 둥근 주둥이 위치 공유
   const isfox = kind === "fox";
   const eyey = 45.2;
-  const nosey = isbear ? 50.2 : 51.2;
+  const nosey = isround ? 50.2 : 51.2;
   const mouthx = kind === "dog" ? 63.5 : 61.5;
-  const mouthy = isbear ? 55 : 54.8;
+  const mouthy = isround ? 55 : 54.8;
   const eyestroke = +Math.max(1.6, p.sw * 0.95).toFixed(2);
   const mouthstroke = +Math.max(1.35, p.sw * 0.8).toFixed(2);
 
@@ -97,6 +112,9 @@ function renderexpressions(kind: PetKind, p: PetPalette): string {
       `<circle cx="63.3" cy="49.5" r="0.9" fill="#ffffff" opacity="0.8" />`,
     bear:
       `<ellipse cx="61.8" cy="49.8" rx="4.2" ry="3" fill="${p.nosedark}" />` +
+      `<circle cx="60.6" cy="48.9" r="0.95" fill="#ffffff" opacity="0.7" />`,
+    panda:
+      `<ellipse cx="61.8" cy="49.8" rx="4.2" ry="3" fill="${p.ink}" />` +
       `<circle cx="60.6" cy="48.9" r="0.95" fill="#ffffff" opacity="0.7" />`,
     fox:
       `<ellipse cx="62.4" cy="51.2" rx="3.4" ry="2.4" fill="${p.nosedark}" />` +
@@ -112,6 +130,13 @@ function renderexpressions(kind: PetKind, p: PetPalette): string {
   const foxlashes = isfox
     ? `<path d="M44.5 43.2 Q47.5 40.5 51.5 41.8 M67.2 41.6 Q70.8 40.2 74 42.8" fill="none" stroke="${p.ink}" stroke-width="${mouthstroke}" stroke-linecap="round" />`
     : "";
+
+  // 판다 눈 무늬: 바깥 아래로 처진 타원 (눈·하이라이트보다 먼저 그림)
+  const pandapatches =
+    kind === "panda"
+      ? `<ellipse cx="47.2" cy="46.4" rx="6.3" ry="7.6" transform="rotate(28 47.2 46.4)" fill="${p.furdeep}" />` +
+        `<ellipse cx="71.3" cy="46" rx="5.5" ry="7" transform="rotate(-28 71.3 46)" fill="${p.furdeep}" />`
+      : "";
 
   const normaleyes =
     `<g class="pet-expr-normal pet-eyes-blink">` +
@@ -182,6 +207,7 @@ function renderexpressions(kind: PetKind, p: PetPalette): string {
     `</g>`;
 
   return (
+    pandapatches +
     cheeks +
     dogbrows +
     normaleyes +
@@ -205,7 +231,7 @@ function renderexpressions(kind: PetKind, p: PetPalette): string {
  * 전신 SVG(100x100 viewBox)의 머리 위치에 맞춰 그려져 별도 축소 변환 없이 얹는다.
  */
 export function renderanimalparts(kind: PetKind, color: string, palette?: PetPalette): string {
-  const p = palette ?? buildpetpalette(color);
+  const p = palette ?? buildkindpalette(kind, color);
   const mochihead =
     "M54 21 C68.5 21 78 28.5 80 41 C82 51 79.5 59.5 71.5 64 C64.5 67.5 45 67.5 35.5 64 C25.5 59.5 24 49.5 27 39 C30 27.5 40 21 54 21 Z";
   const foxhead =
@@ -249,6 +275,12 @@ export function renderanimalparts(kind: PetKind, color: string, palette?: PetPal
       `<ellipse cx="61.5" cy="55.6" rx="11" ry="7.6" fill="${p.cream}" />` +
       `<path d="${mochihead}" fill="none" stroke="${p.ink}" stroke-width="${p.sw}" stroke-linejoin="round" />` +
       renderexpressions("bear", p),
+    panda:
+      // 귀 전체를 먹색으로
+      `<path d="M62 23 C63.5 15 71 11.5 77 15.5 C81.5 19 80 27.5 76 31 Z" fill="${p.furdeep}" stroke="${p.ink}" stroke-width="${p.sw}" stroke-linejoin="round" />` +
+      `<path d="M26 32 C20.5 24 24 13.5 32.5 13 C40 12.5 43.5 19.5 41 25 Z" fill="${p.furdeep}" stroke="${p.ink}" stroke-width="${p.sw}" stroke-linejoin="round" />` +
+      `<path d="${mochihead}" fill="${p.fur}" stroke="${p.ink}" stroke-width="${p.sw}" stroke-linejoin="round" />` +
+      renderexpressions("panda", p),
     fox:
       `<path d="M61 23 C65 11 72 4 77.5 6.5 C82 9 80 22 77 32 Z" fill="${p.fur}" stroke="${p.ink}" stroke-width="${p.sw}" stroke-linejoin="round" />` +
       `<path d="M64.5 23 C67.5 15 72 10.5 75.2 11.8 C77.5 13.5 77 21.5 74.5 27 Z" fill="${p.furdeep}" />` +

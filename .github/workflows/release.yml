@@ -1,5 +1,5 @@
 # Wobble 릴리스 빌드
-# v* 태그 푸시 또는 수동 실행 시 Windows(.msi/.exe)·macOS(.dmg, Apple Silicon/Intel) 설치 파일을 만들어 릴리스 초안에 올린다.
+# v* 태그 푸시 또는 수동 실행 시 Windows(setup .exe)·macOS(universal .dmg) 설치 파일을 만들어 릴리스 초안에 올린다.
 name: release
 
 on:
@@ -18,10 +18,8 @@ jobs:
         include:
           - platform: windows-latest
             args: ""
-          - platform: macos-latest # Apple Silicon
-            args: "--target aarch64-apple-darwin"
-          - platform: macos-latest # Intel
-            args: "--target x86_64-apple-darwin"
+          - platform: macos-latest # Apple Silicon + Intel 겸용 dmg 1개
+            args: "--target universal-apple-darwin"
     runs-on: ${{ matrix.platform }}
     steps:
       - uses: actions/checkout@v4
