@@ -45,3 +45,7 @@ desktop.ini
 *.secret
 *private*key*
 /keys/
+
+# 서드파티 고지/라이선스 파일 비공개
+public/THIRD_PARTY_NOTICES.txt
+public/**/LICENSE.txt

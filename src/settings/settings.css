@@ -13,7 +13,8 @@ body {
 
 .scroll {
   flex: 1;
-  overflow: auto;
+  overflow-x: hidden;
+  overflow-y: auto;
 }
 
 .layout {
@@ -26,6 +27,207 @@ body {
 
 .layout > .banner {
   grid-column: 1 / -1;
+}
+
+/* S10 Pro / 정보 탭 단일 열 배치 */
+.layout-single {
+  max-width: 680px;
+  margin: 0 auto;
+  padding: var(--space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+/* S2 캐릭터 순환 15종 미리보기 띠 */
+.character-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.character-strip img {
+  width: 24px;
+  height: 24px;
+  object-fit: contain;
+  padding: 2px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+
+/* S10 플랜 상태 카드 & 라이선스 입력 줄 */
+.plan-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
+}
+
+.plan-card[data-plan="trial"] {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+}
+
+.plan-card[data-plan="expired"] {
+  background: var(--warning-soft);
+  border-color: var(--warning-border);
+}
+
+.plan-card[data-plan="pro"] {
+  background: var(--success-soft);
+  border-color: var(--success-border);
+}
+
+.plan-card-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.plan-card-title {
+  font-weight: var(--fw-semibold);
+}
+
+.plan-card-desc {
+  margin: 0;
+  font-size: var(--fs-sm);
+  color: var(--text);
+  opacity: 0.9;
+}
+
+.trial-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.trial-bar {
+  height: 6px;
+  border-radius: var(--radius-full);
+  background: color-mix(in srgb, var(--accent) 20%, transparent);
+  overflow: hidden;
+}
+
+.trial-bar-fill {
+  height: 100%;
+  background: var(--accent);
+  border-radius: var(--radius-full);
+  transition: width var(--duration-base) var(--ease-out);
+}
+
+.license-row {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+}
+
+.license-row input {
+  flex: 1;
+}
+
+#app-icon-cards {
+  --thumb-size: 64px;
+}
+
+.about-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.about-list {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: var(--fs-xs);
+  color: var(--muted);
+}
+
+.notices-pre {
+  margin: 0;
+  padding: var(--space-3);
+  max-height: 360px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* v0.4 로컬 가치 카운터 & 커스텀 퀵 스킬 4슬롯 */
+.stats-headline {
+  margin: 0 0 var(--space-2);
+  font-size: var(--fs-md, 14px);
+  font-weight: var(--fw-semibold);
+  color: var(--text);
+}
+
+.stats-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-2);
+}
+
+.stat-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
+}
+
+.stat-label {
+  font-size: var(--fs-xs);
+  color: var(--muted);
+}
+
+.stat-value {
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--accent-text, var(--accent));
+}
+
+.skills-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.skills-title {
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-semibold);
+}
+
+.skill-slots {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.skill-slot-row {
+  display: grid;
+  grid-template-columns: 150px minmax(0, 1fr) auto;
+  gap: var(--space-2);
+  align-items: center;
+}
+
+.skill-slot-row input[aria-invalid="true"] {
+  border-color: var(--danger);
 }
 
 .preview {

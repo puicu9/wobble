@@ -1,10 +1,18 @@
 [package]
 name = "wobble"
-version = "0.1.1"
+version = "0.4.0"
 description = "마우스를 흔들면 커서를 크게 보여 주는 트레이 유틸리티"
 edition = "2024"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+
+[features]
+default = []
+# Microsoft Store 빌드 시 외부 구매 링크 숨김 등 Store 정책 분기용 (⚑C3)
+ms-store = []
+# 라이선스(7일 체험·WOB1 키 검증) 기능 스위치. 미지정 시 OFF → 모든 기능 무료 개방
+# ON 빌드: npm run tauri build -- --features license
+license = []
 
 [lib]
 # The `_lib` suffix may seem redundant but it is necessary
@@ -26,9 +34,11 @@ tauri-plugin-dialog = "2"
 
 # 흔들기 강조 중 실제 OS 커서 숨김 (SetSystemCursor / SystemParametersInfoW)
 # 전체 화면 앱 감지 (SHQueryUserNotificationState)
-# 펫 놓기 감지 보조 (GetAsyncKeyState)
+# 펫 놓기 감지 보조 및 멀티 버튼 클릭 물결 (GetAsyncKeyState)
+# 단일 인스턴스 (CreateMutexW / CreateEventW / OpenEventW / SetEvent / WaitForSingleObject)
+# OS UI 언어 판별 (GetUserDefaultUILanguage)
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_LibraryLoader", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_UI_Input_KeyboardAndMouse"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Gdi", "Win32_Networking_WinHttp", "Win32_Security", "Win32_System_DataExchange", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_UI_Input_KeyboardAndMouse"] }
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-autostart = "2"

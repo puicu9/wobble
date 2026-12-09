@@ -1,3 +1,5 @@
+import { t } from "../../shared/i18n";
+
 /** 드롭 대상 탭 */
 export type DropTab = "cursor" | "pet";
 
@@ -9,7 +11,7 @@ export interface TabDropHandlers {
 
 /** 드롭존 초기화 옵션 */
 export interface DropZoneOptions {
-  gettab: () => DropTab;
+  gettab: () => DropTab | "pro";
   cursor: TabDropHandlers;
   pet: TabDropHandlers;
 }
@@ -33,8 +35,8 @@ function droptarget(event: DragEvent): HTMLElement | null {
 /** 현재 탭에 맞춰 드롭 막 제목과 설명을 갱신한다. */
 function updatelabels(tab: DropTab) {
   activetab = tab;
-  headingel.textContent = tab === "pet" ? "여기에 놓아 펫 이미지로 사용" : "여기에 놓아 커서 이미지로 사용";
-  usedescel.textContent = tab === "pet" ? "이미지를 펫으로 바로 지정" : "이미지를 커서로 바로 지정";
+  headingel.textContent = t(tab === "pet" ? "drop_title_pet" : "drop_title_cursor");
+  usedescel.textContent = t(tab === "pet" ? "drop_use_pet" : "drop_use_cursor");
 }
 
 /** 오버레이와 강조 상태 초기화 */
@@ -44,11 +46,12 @@ function hideoverlay() {
   overlayel.querySelectorAll(".drop-target.active").forEach((el) => el.classList.remove("active"));
 }
 
-/** 설정 창 전체에 현재 탭 기준 이미지 드롭 처리를 연결한다. (누끼 편집 창이 열려 있으면 무시) */
+/** 설정 창 전체에 현재 탭 기준 이미지 드롭 처리를 연결한다. (누끼 편집 창이 열려 있거나 Pro 탭이면 무시) */
 export function initdropzone(options: DropZoneOptions) {
   window.addEventListener("dragenter", (event) => {
-    if (!hasfiles(event) || document.querySelector("dialog[open]")) return;
-    if (depth === 0) updatelabels(options.gettab());
+    const tab = options.gettab();
+    if (tab === "pro" || !hasfiles(event) || document.querySelector("dialog[open]")) return;
+    if (depth === 0) updatelabels(tab);
     depth++;
     overlayel.hidden = false;
   });

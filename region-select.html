@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Wobble Region Select</title>
+    <style>
+      *,
+      *::before,
+      *::after {
+        box-sizing: border-box;
+      }
+
+      html,
+      body {
+        width: 100%;
+        height: 100%;
+        margin: 0;
+        padding: 0;
+        overflow: hidden;
+        background: transparent;
+        user-select: none;
+        cursor: crosshair;
+      }
+
+      .overlay {
+        position: fixed;
+        inset: 0;
+        background: rgba(15, 23, 42, 0.32);
+        cursor: crosshair;
+      }
+
+      .hover-box {
+        position: fixed;
+        border: 2px solid #ef4444;
+        background: rgba(239, 68, 68, 0.08);
+        box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.7);
+        pointer-events: none;
+      }
+
+      .hover-badge {
+        position: fixed;
+        padding: 3px 9px;
+        border-radius: 6px;
+        background: rgba(239, 68, 68, 0.94);
+        color: #ffffff;
+        font-family: "Pretendard Variable", "Segoe UI", "Malgun Gothic", sans-serif;
+        font-size: 12px;
+        font-weight: 600;
+        pointer-events: none;
+        white-space: nowrap;
+        max-width: calc(100vw - 16px);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
+      }
+
+      .selection-box {
+        position: fixed;
+        border: 2px solid #f97316;
+        background: rgba(249, 115, 22, 0.14);
+        box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.7);
+        pointer-events: none;
+      }
+
+      .size-badge {
+        position: fixed;
+        padding: 3px 8px;
+        border-radius: 6px;
+        background: rgba(15, 23, 42, 0.88);
+        color: #f8fafc;
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        font-size: 12px;
+        font-weight: 600;
+        pointer-events: none;
+        white-space: nowrap;
+      }
+
+      [hidden] {
+        display: none !important;
+      }
+    </style>
+    <script type="module" src="/src/region-select/main.ts"></script>
+  </head>
+  <body>
+    <div id="region-overlay" class="overlay">
+      <div id="hover-box" class="hover-box" hidden></div>
+      <div id="hover-badge" class="hover-badge" hidden></div>
+      <div id="selection-box" class="selection-box" hidden></div>
+      <div id="size-badge" class="size-badge" hidden>0×0</div>
+    </div>
+  </body>
+</html>

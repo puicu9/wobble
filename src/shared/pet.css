@@ -1,5 +1,5 @@
 /* 펫 표시 공통: 펫 창과 설정 미리보기에서 함께 사용 */
-/* data-state(idle | walk | sit | sleep | run | dash | cheer)와 data-facing(-1 | 1)은 스크립트에서 지정 */
+/* data-state(idle | walk | sit | sleep | run | dash | cheer | held | dizzy | fall | land | thinking | focus | stretch)와 data-facing(-1 | 1)은 스크립트에서 지정 */
 .pet {
   position: absolute;
   inset: 0;
@@ -8,6 +8,11 @@
   justify-content: center;
   /* Zzz 글자 크기를 펫 크기에 맞추기 위함 */
   container-type: size;
+  transition: opacity 0.18s ease;
+}
+
+.pet[data-ghost="true"] {
+  opacity: var(--ghost-opacity, 0.35);
 }
 
 /* 바깥 svg에만 적용 (안쪽 요소까지 반전되면 머리가 꼬리 쪽으로 밀려남) */
@@ -24,12 +29,24 @@
 }
 
 /* 각 파츠는 자기 영역 기준으로 회전·이동 */
+.pet-shadow,
 .pet-figure,
 .pet-leg,
 .pet-tail,
 .pet-head,
-.pet-eyes-blink {
+.pet-eyes-blink,
+.pet-muffler-tail {
   transform-box: fill-box;
+}
+
+.pet-shadow {
+  fill: rgba(56, 38, 29, 0.18);
+  transform-origin: center;
+  transition: transform 0.18s ease, opacity 0.18s ease;
+}
+
+.pet-muffler-tail {
+  transform-origin: top left;
 }
 
 .pet-figure {
@@ -84,6 +101,15 @@
 
 .pet[data-state="walk"] .pet-tail {
   animation: pet-wag 0.4s ease-in-out infinite alternate;
+}
+
+.pet[data-state="walk"] .pet-shadow {
+  animation: pet-shadow-bob 0.4s ease-in-out infinite;
+}
+
+.pet[data-state="walk"] .pet-muffler-tail,
+.pet[data-state="run"] .pet-muffler-tail {
+  animation: pet-muffler-sway 0.4s ease-in-out infinite alternate;
 }
 
 /* 앉기·잠자기: 몸을 낮추고 다리를 접는다 (발끝은 바닥선 유지) */
@@ -142,6 +168,10 @@
   animation: pet-wag 0.15s ease-in-out infinite alternate;
 }
 
+.pet[data-state="run"] .pet-shadow {
+  animation: pet-shadow-bob 0.2s ease-in-out infinite;
+}
+
 /* 전력 질주: 달리는 중 흔들면 다리·몸통을 더 빠르게 */
 .pet[data-state="dash"] .pet-figure {
   animation: pet-bob 0.12s ease-in-out infinite;
@@ -159,6 +189,10 @@
   animation: pet-wag 0.08s ease-in-out infinite alternate;
 }
 
+.pet[data-state="dash"] .pet-shadow {
+  animation: pet-shadow-bob 0.12s ease-in-out infinite;
+}
+
 /* 환호: 제자리 점프 2회 (pet.rs CHEER_DURATION 1초와 맞춤) + 꼬리 붕붕 */
 .pet[data-state="cheer"] .pet-figure {
   animation: pet-jump 0.5s ease-out 2;
@@ -166,6 +200,58 @@
 
 .pet[data-state="cheer"] .pet-tail {
   animation: pet-wag 0.12s ease-in-out infinite alternate;
+}
+
+.pet[data-state="cheer"] .pet-shadow {
+  animation: pet-shadow-jump 0.5s ease-out 2;
+}
+
+/* 생각 중: 고개 살짝 갸웃 + 말풍선 ... 맥동 */
+.pet[data-state="thinking"] .pet-figure,
+.pet[data-state="thinking"] .pet-image {
+  animation: pet-breathe 2.6s ease-in-out infinite;
+}
+
+.pet[data-state="thinking"] .pet-head {
+  animation: pet-thinking-tilt 2.4s ease-in-out infinite;
+}
+
+.pet[data-state="thinking"] .pet-fx-thinking {
+  animation: pet-thinking-pulse 1.4s ease-in-out infinite;
+}
+
+/* 집중: 차분한 호흡 + 스파크 + 안경 반짝임 */
+.pet[data-state="focus"] .pet-figure,
+.pet[data-state="focus"] .pet-image {
+  animation: pet-breathe 3.2s ease-in-out infinite;
+}
+
+.pet[data-state="focus"] .pet-fx-focus {
+  animation: pet-focus-spark 1.8s ease-in-out infinite;
+}
+
+.pet[data-state="focus"] .pet-glasses-glint {
+  animation: pet-glint 2.4s ease-in-out infinite;
+}
+
+/* 기지개: 몸을 길게 늘이는 스트레칭 */
+.pet[data-state="stretch"] .pet-figure,
+.pet[data-state="stretch"] .pet-image {
+  animation: pet-stretch 2.2s ease-in-out infinite;
+}
+
+.pet[data-state="stretch"] .pet-tail {
+  animation: pet-wag 1.2s ease-in-out infinite alternate;
+}
+
+.pet[data-state="stretch"] .pet-fx-stretch {
+  animation: pet-focus-spark 1.8s ease-in-out infinite;
+}
+
+.pet[data-state="sit"] .pet-shadow,
+.pet[data-state="sleep"] .pet-shadow,
+.pet[data-state="stretch"] .pet-shadow {
+  transform: scale(1.06, 1);
 }
 
 /* 내 이미지 펫: 파츠가 없으므로 이미지 전체로 표현 (좌우 반전은 scale 속성으로 분리해 애니메이션 transform과 겹치지 않게) */
@@ -263,19 +349,42 @@
   animation: pet-land 0.3s ease-out;
 }
 
+.pet[data-state="held"] .pet-shadow,
+.pet[data-state="dizzy"] .pet-shadow {
+  opacity: 0;
+}
+
+.pet[data-state="fall"] .pet-shadow {
+  transform: scale(0.65);
+  opacity: 0.45;
+}
+
+.pet[data-state="land"] .pet-shadow {
+  animation: pet-shadow-land 0.3s ease-out;
+}
+
 /* 상태별 표정·이펙트 전환 (설정 카드 썸네일에서도 기본 표정만 보이도록 기본 숨김은 .pet 바깥에 적용) */
 .pet-expr-sleep,
 .pet-expr-happy,
 .pet-expr-dizzy,
 .pet-expr-held,
+.pet-expr-thinking,
+.pet-expr-focus,
+.pet-expr-stretch,
 .pet-fx-cheer,
-.pet-fx-dash {
+.pet-fx-dash,
+.pet-fx-thinking,
+.pet-fx-focus,
+.pet-fx-stretch {
   display: none;
 }
 
 .pet[data-state="sleep"] .pet-expr-normal,
 .pet[data-state="cheer"] .pet-expr-normal,
 .pet[data-state="dizzy"] .pet-expr-normal,
+.pet[data-state="thinking"] .pet-expr-normal,
+.pet[data-state="focus"] .pet-expr-normal,
+.pet[data-state="stretch"] .pet-expr-normal,
 .pet[data-state="held"] .pet-mouth-normal,
 .pet[data-state="fall"] .pet-mouth-normal {
   display: none;
@@ -287,7 +396,13 @@
 .pet[data-state="dizzy"] .pet-expr-dizzy,
 .pet[data-state="held"] .pet-expr-held,
 .pet[data-state="fall"] .pet-expr-held,
-.pet[data-state="dash"] .pet-fx-dash {
+.pet[data-state="dash"] .pet-fx-dash,
+.pet[data-state="thinking"] .pet-expr-thinking,
+.pet[data-state="thinking"] .pet-fx-thinking,
+.pet[data-state="focus"] .pet-expr-focus,
+.pet[data-state="focus"] .pet-fx-focus,
+.pet[data-state="stretch"] .pet-expr-stretch,
+.pet[data-state="stretch"] .pet-fx-stretch {
   display: inline;
 }
 
@@ -403,9 +518,135 @@
   }
 }
 
+@keyframes pet-shadow-bob {
+  0%,
+  100% {
+    transform: scale(1, 1);
+    opacity: 1;
+  }
+  50% {
+    transform: scale(0.92, 0.94);
+    opacity: 0.85;
+  }
+}
+
+@keyframes pet-shadow-jump {
+  0%,
+  100% {
+    transform: scale(1, 1);
+    opacity: 1;
+  }
+  40% {
+    transform: scale(0.65, 0.72);
+    opacity: 0.45;
+  }
+}
+
+@keyframes pet-shadow-land {
+  0% {
+    transform: scale(1.16, 1);
+  }
+  100% {
+    transform: scale(1, 1);
+  }
+}
+
+@keyframes pet-thinking-tilt {
+  0%,
+  100% {
+    transform: rotate(-6deg);
+  }
+  50% {
+    transform: rotate(-9deg);
+  }
+}
+
+@keyframes pet-thinking-pulse {
+  0%,
+  100% {
+    opacity: 0.85;
+    transform: translateY(0);
+  }
+  50% {
+    opacity: 1;
+    transform: translateY(-1.5px);
+  }
+}
+
+@keyframes pet-focus-spark {
+  0%,
+  100% {
+    opacity: 0.55;
+    transform: scale(0.9);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.08);
+  }
+}
+
+@keyframes pet-glint {
+  0%,
+  75%,
+  100% {
+    opacity: 0.65;
+  }
+  85% {
+    opacity: 1;
+  }
+}
+
+@keyframes pet-stretch {
+  0%,
+  100% {
+    transform: scale(1, 1);
+  }
+  45%,
+  65% {
+    transform: scale(1.12, 0.88);
+  }
+}
+
+@keyframes pet-muffler-sway {
+  from {
+    transform: rotate(-4deg);
+  }
+  to {
+    transform: rotate(6deg);
+  }
+}
+
 /* 모션 줄이기 설정을 켠 사용자에게는 애니메이션을 끈다 (이동은 유지) */
 @media (prefers-reduced-motion: reduce) {
   .pet * {
     animation: none !important;
+    transition: none !important;
   }
+}
+
+/* 포모도로 남은 시간 미니 배지 (펫 머리 위) */
+.pet-pomodoro-badge {
+  position: absolute;
+  top: 2px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 3;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(56, 38, 29, 0.84);
+  color: #fff8ef;
+  font: 700 10px/1.25 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.22);
+  pointer-events: none;
+}
+
+.pet-pomodoro-badge[data-phase="break"] {
+  background: rgba(46, 125, 92, 0.9);
+  color: #f4fff9;
+}
+
+.pet-pomodoro-badge[hidden] {
+  display: none;
 }

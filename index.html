@@ -17,9 +17,12 @@
     <script type="module" src="/src/settings/main.ts"></script>
   </head>
   <body>
-    <nav class="tabs" role="tablist" aria-label="설정 분류">
-      <button type="button" role="tab" data-tab="cursor" aria-selected="true">커서</button>
-      <button type="button" role="tab" data-tab="pet" aria-selected="false">펫</button>
+    <nav class="tabs" role="tablist" data-i18n-aria="tabs_aria" aria-label="설정 분류">
+      <button type="button" role="tab" data-tab="cursor" aria-selected="true" data-i18n="tab_cursor">커서</button>
+      <button type="button" role="tab" data-tab="pet" aria-selected="false" data-i18n="tab_pet">펫</button>
+      <button type="button" role="tab" data-tab="ai" aria-selected="false" data-i18n="tab_ai">AI 펫</button>
+      <button type="button" role="tab" data-tab="pro" aria-selected="false" data-i18n="tab_pro">Pro / 정보</button>
+      <button type="button" class="plan-pill" id="plan-pill" data-plan="free" data-goto-pro>Free</button>
       <span class="save-state" id="save-state" data-state="idle" role="status"></span>
     </nav>
 
@@ -32,11 +35,11 @@
             <path d="M8 7.2v4M8 4.8v.1" />
           </svg>
           <div class="banner-body">
-            <span class="banner-title">Wobble이 실행되었습니다</span>
-            <span class="banner-text">이 창을 닫아도 작업표시줄 오른쪽 알림 영역(트레이)에서 계속 동작합니다. 마우스를 좌우로 빠르게 흔들어 보세요.</span>
-            <div class="banner-actions"><button type="button" class="primary" data-close-firstrun>확인</button></div>
+            <span class="banner-title" data-i18n="firstrun_title">Wobble이 실행되었습니다</span>
+            <span class="banner-text" data-i18n="firstrun_desc">이 창을 닫아도 작업표시줄 오른쪽 알림 영역(트레이)에서 계속 동작합니다. 마우스를 좌우로 빠르게 흔들어 보세요.</span>
+            <div class="banner-actions"><button type="button" class="primary" data-close-firstrun data-i18n="btn_ok">확인</button></div>
           </div>
-          <button type="button" class="banner-close" aria-label="닫기" data-close-firstrun>
+          <button type="button" class="banner-close" data-i18n-aria="btn_close" aria-label="닫기" data-close-firstrun>
             <svg class="icon" viewBox="0 0 16 16" aria-hidden="true">
               <path d="M4 4l8 8M12 4l-8 8" />
             </svg>
@@ -46,69 +49,92 @@
         <section class="preview">
           <div class="preview-box checkerboard" id="preview-box">
             <div id="preview" class="preview-cursor cursor-view"></div>
-            <span class="crosshair-mark" id="preview-hotspot-mark" title="실제 커서 끝" hidden></span>
+            <span class="crosshair-mark" id="preview-hotspot-mark" data-i18n-title="hotspot_title" title="실제 커서 끝" hidden></span>
             <div class="empty-state" id="preview-empty" hidden>
               <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
                 <rect x="3" y="4" width="18" height="16" rx="2" />
                 <circle cx="9" cy="10" r="1.8" />
                 <path d="M21 16l-5-5-9 9" />
               </svg>
-              <strong>아직 고른 이미지가 없습니다</strong>
-              <p>오른쪽에서 이미지를 고르거나 창에 끌어다 놓으세요. 그 전까지 흔들면 기본 링으로 표시합니다.</p>
+              <strong data-i18n="cursor_empty_title">아직 고른 이미지가 없습니다</strong>
+              <p data-i18n="cursor_empty_desc">오른쪽에서 이미지를 고르거나 창에 끌어다 놓으세요. 그 전까지 흔들면 기본 링으로 표시합니다.</p>
             </div>
             <span class="preview-tag" id="preview-tag" data-tone="warning" hidden></span>
           </div>
-          <p class="hint">마우스를 좌우로 빠르게 흔들어 실제 모습을 확인하세요.</p>
+          <p class="hint" data-i18n="cursor_hint">마우스를 좌우로 빠르게 흔들어 실제 모습을 확인하세요.</p>
         </section>
 
         <form id="settings-form" class="panel">
           <fieldset>
-            <legend>표시 방식</legend>
-            <div class="segmented" role="radiogroup" aria-label="표시 방식">
-              <label><input type="radio" name="cursor_mode" value="shape" /> 도형</label>
-              <label><input type="radio" name="cursor_mode" value="emoji" /> 이모지</label>
-              <label><input type="radio" name="cursor_mode" value="image" /> 이미지</label>
+            <legend data-i18n="legend_display_mode">표시 방식</legend>
+            <div class="segmented" role="radiogroup" data-i18n-aria="legend_display_mode" aria-label="표시 방식">
+              <label><input type="radio" name="cursor_mode" value="shape" /><span data-i18n="mode_shape">도형</span></label>
+              <label><input type="radio" name="cursor_mode" value="emoji" /><span data-i18n="mode_emoji">이모지</span></label>
+              <label><input type="radio" name="cursor_mode" value="image" /><span data-i18n="mode_image">이미지</span> <span class="pro-badge" data-i18n="pro_badge">PRO</span></label>
             </div>
-            <label class="field"><span>크기</span>
+            <label class="field"><span data-i18n="label_size">크기</span>
               <input type="range" name="cursor_size" min="64" max="256" step="8" /><output data-for="cursor_size" data-format="px"></output></label>
           </fieldset>
 
           <fieldset data-mode="shape">
-            <legend>도형</legend>
+            <legend data-i18n="legend_shape">도형</legend>
             <div class="option-cards" id="shape-cards"></div>
-            <label class="field"><span>채우기 색상</span>
+            <label class="field"><span data-i18n="label_fill_color">채우기 색상</span>
               <input type="color" name="fill_color" /><output class="mono" data-for="fill_color"></output></label>
-            <label class="field"><span>채우기 불투명도</span>
+            <label class="field"><span data-i18n="label_fill_opacity">채우기 불투명도</span>
               <input type="range" name="fill_opacity" min="0" max="1" step="0.05" /><output data-for="fill_opacity" data-format="pct"></output></label>
-            <label class="field"><span>외곽선 색상</span>
+            <label class="field"><span data-i18n="label_stroke_color">외곽선 색상</span>
               <input type="color" name="stroke_color" /><output class="mono" data-for="stroke_color"></output></label>
-            <label class="field"><span>외곽선 두께</span>
+            <label class="field"><span data-i18n="label_stroke_width">외곽선 두께</span>
               <input type="range" name="stroke_width" min="0" max="12" step="1" /><output data-for="stroke_width" data-format="px"></output></label>
           </fieldset>
 
           <fieldset data-mode="emoji">
-            <legend>이모지</legend>
-            <div class="emoji-grid">
-              <button type="button" data-emoji="🐶">🐶</button>
-              <button type="button" data-emoji="🐱">🐱</button>
-              <button type="button" data-emoji="🐹">🐹</button>
-              <button type="button" data-emoji="🐰">🐰</button>
-              <button type="button" data-emoji="🦊">🦊</button>
-              <button type="button" data-emoji="🐻">🐻</button>
-              <button type="button" data-emoji="🐼">🐼</button>
-              <button type="button" data-emoji="🐧">🐧</button>
-              <button type="button" data-emoji="🐥">🐥</button>
-              <button type="button" data-emoji="🐸">🐸</button>
+            <legend data-i18n="legend_emoji">이모지</legend>
+            <div class="segmented" role="radiogroup" data-i18n-aria="legend_emoji" aria-label="이모지">
+              <label><input type="radio" name="emoji_style" value="single" /><span data-i18n="emoji_style_single">하나 고정</span></label>
+              <label><input type="radio" name="emoji_style" value="cycle" /><span data-i18n="emoji_style_cycle">캐릭터 순환</span> <span class="pro-badge" data-i18n="pro_badge">PRO</span></label>
             </div>
-            <div class="field-stack">
-              <label class="field"><span>직접 입력</span>
-                <input type="text" name="emoji" maxlength="16" placeholder="🐶" /><span></span></label>
-              <p class="form-note" id="emoji-note">최대 16자. 비워 두면 🐶로 표시합니다.</p>
+            <div data-banner-slot="emoji"></div>
+            <div class="form-subgroup" data-emoji-style="single">
+              <div class="emoji-grid">
+                <button type="button" data-emoji="🐶">🐶</button>
+                <button type="button" data-emoji="🐱">🐱</button>
+                <button type="button" data-emoji="🐹">🐹</button>
+                <button type="button" data-emoji="🐰">🐰</button>
+                <button type="button" data-emoji="🦊">🦊</button>
+                <button type="button" data-emoji="🐻">🐻</button>
+                <button type="button" data-emoji="🐼">🐼</button>
+                <button type="button" data-emoji="🐧">🐧</button>
+                <button type="button" data-emoji="🐥">🐥</button>
+                <button type="button" data-emoji="🐸">🐸</button>
+              </div>
+              <div class="field-stack">
+                <label class="field"><span data-i18n="label_emoji_custom">직접 입력</span>
+                  <input type="text" name="emoji" maxlength="16" placeholder="🐶" /><span></span></label>
+                <p class="form-note" id="emoji-note" data-i18n-html="emoji_note_default">최대 16자. 비워 두면 🐶로 표시합니다.</p>
+              </div>
+            </div>
+            <div class="form-subgroup" data-emoji-style="cycle" hidden>
+              <div class="character-strip" id="character-strip"></div>
+              <p class="form-note" data-i18n="cycle_strip_note">15종 3D 캐릭터가 흔들거나 일정 간격마다 바뀝니다.</p>
+              <label class="field"><span data-i18n="label_cycle_order">순환 순서</span>
+                <div class="segmented" role="radiogroup">
+                  <label><input type="radio" name="character_order" value="sequence" /><span data-i18n="cycle_order_seq">차례대로</span></label>
+                  <label><input type="radio" name="character_order" value="random" /><span data-i18n="cycle_order_rand">무작위</span></label>
+                </div><span></span></label>
+              <label class="field"><span data-i18n="label_cycle_when">교체 시점</span>
+                <div class="segmented" role="radiogroup">
+                  <label><input type="radio" name="character_cycle" value="shake" /><span data-i18n="cycle_when_shake">흔들 때마다</span></label>
+                  <label><input type="radio" name="character_cycle" value="timer" /><span data-i18n="cycle_when_timer">일정 간격마다</span></label>
+                </div><span></span></label>
+              <label class="field" data-cycle-timer><span data-i18n="label_cycle_interval">교체 간격</span>
+                <input type="range" name="character_interval_ms" min="200" max="3000" step="100" /><output data-for="character_interval_ms" data-format="sec"></output></label>
             </div>
           </fieldset>
 
           <fieldset data-mode="image">
-            <legend>이미지</legend>
+            <legend><span data-i18n="legend_image">이미지</span> <span class="pro-badge" data-i18n="pro_badge">PRO</span></legend>
             <div data-banner-slot="image"></div>
             <div class="upload">
               <div class="file-chip is-empty" id="cursor-file-chip"></div>
@@ -119,7 +145,7 @@
                     <circle cx="9" cy="10" r="1.8" />
                     <path d="M21 16l-5-5-9 9" />
                   </svg>
-                  이미지 선택…
+                  <span data-i18n="btn_pick_image">이미지 선택…</span>
                 </button>
                 <button type="button" id="cutout-pick-btn">
                   <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
@@ -127,60 +153,86 @@
                     <circle cx="6" cy="18" r="3" />
                     <path d="M8.1 8.1L20 20M8.1 15.9L20 4" />
                   </svg>
-                  사진 누끼 따기…
+                  <span data-i18n="btn_pick_cutout">사진 누끼 따기…</span>
                 </button>
               </div>
               <input type="file" id="image-input" accept=".png,.webp,.gif,.jpg,.jpeg" hidden />
               <input type="file" id="cutout-input" accept=".png,.webp,.jpg,.jpeg" hidden />
-              <p class="form-note">PNG·WebP·GIF·JPG, 10MB 이하. 이 창에 파일을 끌어다 놓아도 됩니다.<br />누끼 따기는 사진의 배경을 자동으로 지우고 브러시로 다듬습니다.</p>
+              <p class="form-note" data-i18n-html="image_note">PNG·WebP·GIF·JPG, 10MB 이하. 이 창에 파일을 끌어다 놓아도 됩니다.<br />누끼 따기는 사진의 배경을 자동으로 지우고 브러시로 다듬습니다.</p>
             </div>
           </fieldset>
 
           <fieldset data-mode="emoji image">
-            <legend>커서 기준점</legend>
-            <div class="segmented" role="radiogroup" aria-label="커서 기준점">
-              <label><input type="radio" name="hotspot" value="center" /> 가운데</label>
-              <label><input type="radio" name="hotspot" value="top-left" /> 좌상단</label>
+            <legend data-i18n="legend_hotspot">커서 기준점</legend>
+            <div class="segmented" role="radiogroup" data-i18n-aria="legend_hotspot" aria-label="커서 기준점">
+              <label><input type="radio" name="hotspot" value="center" /><span data-i18n="hotspot_center">가운데</span></label>
+              <label><input type="radio" name="hotspot" value="top-left" /><span data-i18n="hotspot_top_left">좌상단</span></label>
             </div>
-            <p class="form-note">미리보기의 빨간 점이 실제 커서 끝 위치입니다. 화살표처럼 끝이 있는 그림은 좌상단을 고르세요.</p>
+            <p class="form-note" data-i18n="hotspot_note">미리보기의 빨간 점이 실제 커서 끝 위치입니다. 화살표처럼 끝이 있는 그림은 좌상단을 고르세요.</p>
           </fieldset>
 
           <fieldset>
-            <legend>흔들기</legend>
-            <label class="field"><span>민감도</span>
+            <legend data-i18n="legend_shake">흔들기</legend>
+            <label class="field"><span data-i18n="label_sensitivity">민감도</span>
               <input type="range" name="sensitivity" min="1" max="10" step="1" /><output data-for="sensitivity"></output></label>
-            <div class="scale-labels"><span>세게 흔들어야 함</span><span>살짝만 흔들어도 됨</span></div>
-            <label class="field"><span>유지 시간</span>
+            <div class="scale-labels"><span data-i18n="scale_hard">세게 흔들어야 함</span><span data-i18n="scale_easy">살짝만 흔들어도 됨</span></div>
+            <label class="field"><span data-i18n="label_hold_ms">유지 시간</span>
               <input type="range" name="hold_ms" min="300" max="3000" step="100" /><output data-for="hold_ms" data-format="sec"></output></label>
             <div class="choice-list">
-              <label><input type="radio" name="real_cursor" value="hide" /> 흔들 때 실제 커서 숨기기</label>
-              <label><input type="radio" name="real_cursor" value="show" /> 실제 커서 그대로 표시</label>
+              <label><input type="radio" name="real_cursor" value="hide" /><span data-i18n="real_cursor_hide">흔들 때 실제 커서 숨기기</span></label>
+              <label><input type="radio" name="real_cursor" value="show" /><span data-i18n="real_cursor_show">실제 커서 그대로 표시</span></label>
             </div>
           </fieldset>
 
           <fieldset>
-            <legend>스포트라이트</legend>
+            <legend data-i18n="legend_spotlight">스포트라이트</legend>
             <div data-banner-slot="shortcut"></div>
             <div class="field-stack">
-              <label class="field"><span>단축키</span>
+              <label class="field"><span data-i18n="label_shortcut">단축키</span>
                 <input type="text" class="mono" name="spotlight_shortcut" placeholder="Ctrl+Alt+F" spellcheck="false" autocomplete="off" /><span></span></label>
             </div>
-            <label class="field"><span>반지름</span>
+            <label class="field"><span data-i18n="label_radius">반지름</span>
               <input type="range" name="spotlight_radius" min="80" max="400" step="10" /><output data-for="spotlight_radius" data-format="px"></output></label>
-            <label class="field"><span>어둡기</span>
+            <label class="field"><span data-i18n="label_dim">어둡기</span>
               <input type="range" name="spotlight_dim" min="0.3" max="0.9" step="0.05" /><output data-for="spotlight_dim" data-format="pct"></output></label>
-            <p class="form-note">단축키를 누르면 커서 주변만 밝게 남기고 화면을 어둡게 합니다. 다시 누르면 꺼집니다. 예: <kbd>Ctrl+Alt+F</kbd> <kbd>Ctrl+Shift+F9</kbd></p>
+            <p class="form-note" data-i18n-html="spotlight_note">단축키를 누르면 커서 주변만 밝게 남기고 화면을 어둡게 합니다. 다시 누르거나 <kbd>Esc</kbd>, 화면을 클릭하면 꺼집니다.<br />예: <kbd>Ctrl+Alt+F</kbd> <kbd>Ctrl+Shift+F9</kbd> (단독 <kbd>Esc</kbd>는 끄기 전용이라 단축키로 지정할 수 없습니다.)</p>
           </fieldset>
 
           <fieldset>
-            <legend>클릭 효과 <span class="badge">Windows 전용</span></legend>
-            <div class="segmented" role="radiogroup" aria-label="클릭 효과">
-              <label><input type="radio" name="click_ripple" value="on" /> 클릭할 때 물결 표시</label>
-              <label><input type="radio" name="click_ripple" value="off" /> 사용 안 함</label>
+            <legend><span data-i18n="legend_ripple">클릭 효과</span> <span class="badge" data-i18n="badge_win_only">Windows 전용</span></legend>
+            <div data-banner-slot="ripple"></div>
+            <div class="segmented" role="radiogroup" data-i18n-aria="legend_ripple" aria-label="클릭 효과">
+              <label><input type="radio" name="click_ripple" value="on" /><span data-i18n="ripple_on">클릭할 때 물결 표시</span></label>
+              <label><input type="radio" name="click_ripple" value="off" /><span data-i18n="ripple_off">사용 안 함</span></label>
             </div>
-            <label class="field" data-ripple-on><span>물결 색상</span>
-              <input type="color" name="ripple_color" /><output class="mono" data-for="ripple_color"></output></label>
-            <p class="form-note">발표·화면 녹화 때 클릭 위치를 보여 줍니다.</p>
+            <div class="form-subgroup" data-ripple-on>
+              <div class="field">
+                <span data-i18n="label_ripple_buttons">반응 버튼</span>
+                <div class="choice-group">
+                  <label><input type="checkbox" name="ripple_buttons" value="left" /><span data-i18n="ripple_btn_left">왼쪽</span></label>
+                  <label><input type="checkbox" name="ripple_buttons" value="right" /><span data-i18n="ripple_btn_right">오른쪽</span> <span class="pro-badge" data-i18n="pro_badge">PRO</span></label>
+                  <label><input type="checkbox" name="ripple_buttons" value="middle" /><span data-i18n="ripple_btn_middle">가운데(휠)</span> <span class="pro-badge" data-i18n="pro_badge">PRO</span></label>
+                </div>
+                <span></span>
+              </div>
+              <label class="field" data-ripple-btn="left"><span data-i18n="label_ripple_left_color">왼쪽 클릭 색상</span>
+                <input type="color" name="ripple_color" /><output class="mono" data-for="ripple_color"></output></label>
+              <label class="field" data-ripple-btn="right"><span data-i18n="label_ripple_right_color">오른쪽 클릭 색상</span>
+                <input type="color" name="ripple_right_color" /><output class="mono" data-for="ripple_right_color"></output></label>
+              <label class="field" data-ripple-btn="middle"><span data-i18n="label_ripple_middle_color">가운데 클릭 색상</span>
+                <input type="color" name="ripple_middle_color" /><output class="mono" data-for="ripple_middle_color"></output></label>
+            </div>
+            <p class="form-note" data-i18n="ripple_note">발표·화면 녹화 때 클릭 위치를 보여 줍니다.</p>
+          </fieldset>
+
+          <fieldset data-section="preset">
+            <legend><span data-i18n="legend_preset">커서 프리셋</span> <span class="pro-badge" data-i18n="pro_badge">PRO</span></legend>
+            <div data-banner-slot="preset"></div>
+            <div class="upload-actions">
+              <button type="button" id="preset-export-btn" data-i18n="btn_preset_export">프리셋 내보내기…</button>
+              <button type="button" id="preset-import-btn" data-i18n="btn_preset_import">프리셋 가져오기…</button>
+            </div>
+            <p class="form-note" data-i18n="preset_note">커서 모양·색·이모지·이미지를 .json 파일로 내보내거나 가져옵니다. 민감도·유지 시간·단축키·클릭 효과 등 환경 설정은 현재 PC 값을 유지합니다.</p>
           </fieldset>
         </form>
       </main>
@@ -193,32 +245,32 @@
             <span class="preview-tag" id="pet-preview-tag" hidden></span>
           </div>
           <div class="pet-states">
-            <button type="button" data-pet-state="idle" aria-pressed="true">대기</button>
-            <button type="button" data-pet-state="walk" aria-pressed="false">걷기</button>
-            <button type="button" data-pet-state="sit" aria-pressed="false">앉기</button>
-            <button type="button" data-pet-state="sleep" aria-pressed="false">잠자기</button>
-            <button type="button" data-pet-state="run" aria-pressed="false">달리기</button>
-            <button type="button" data-pet-state="dash" aria-pressed="false">전력 질주</button>
-            <button type="button" data-pet-state="cheer" aria-pressed="false">환호</button>
-            <button type="button" data-pet-state="held" aria-pressed="false">잡힘</button>
-            <button type="button" data-pet-state="dizzy" aria-pressed="false">흔들림</button>
-            <button type="button" data-pet-state="land" aria-pressed="false">착지</button>
+            <button type="button" data-pet-state="idle" aria-pressed="true" data-i18n="pet_state_idle">대기</button>
+            <button type="button" data-pet-state="walk" aria-pressed="false" data-i18n="pet_state_walk">걷기</button>
+            <button type="button" data-pet-state="sit" aria-pressed="false" data-i18n="pet_state_sit">앉기</button>
+            <button type="button" data-pet-state="sleep" aria-pressed="false" data-i18n="pet_state_sleep">잠자기</button>
+            <button type="button" data-pet-state="run" aria-pressed="false" data-i18n="pet_state_run">달리기</button>
+            <button type="button" data-pet-state="dash" aria-pressed="false" data-i18n="pet_state_dash">전력 질주</button>
+            <button type="button" data-pet-state="cheer" aria-pressed="false" data-i18n="pet_state_cheer">환호</button>
+            <button type="button" data-pet-state="held" aria-pressed="false" data-i18n="pet_state_held">잡힘</button>
+            <button type="button" data-pet-state="dizzy" aria-pressed="false" data-i18n="pet_state_dizzy">흔들림</button>
+            <button type="button" data-pet-state="land" aria-pressed="false" data-i18n="pet_state_land">착지</button>
           </div>
-          <p class="hint">버튼을 눌러 동작을 미리 볼 수 있습니다. 실제 펫에는 영향이 없습니다.</p>
+          <p class="hint" data-i18n="pet_hint">버튼을 눌러 동작을 미리 볼 수 있습니다. 실제 펫에는 영향이 없습니다.</p>
         </section>
 
         <form id="pet-form" class="panel">
           <fieldset>
-            <legend>표시</legend>
+            <legend data-i18n="legend_pet_display">표시</legend>
             <div class="choice-list">
-              <label><input type="checkbox" name="pet_enabled" /> 펫 보이기</label>
-              <label><input type="checkbox" name="pet_follow_shake" /> 흔들면 커서 쪽으로 달려오기</label>
-              <label><input type="checkbox" name="pet_hide_fullscreen" /> 전체 화면 앱 실행 중에는 숨기기 <span class="badge">Windows 전용</span></label>
+              <label><input type="checkbox" name="pet_enabled" /><span data-i18n="pet_enabled">펫 보이기</span></label>
+              <label><input type="checkbox" name="pet_follow_shake" /><span data-i18n="pet_follow_shake">흔들면 커서 쪽으로 달려오기</span></label>
+              <label><input type="checkbox" name="pet_hide_fullscreen" /><span data-i18n="pet_hide_fullscreen">전체 화면 앱 실행 중에는 숨기기</span> <span class="badge" data-i18n="badge_win_only">Windows 전용</span></label>
             </div>
           </fieldset>
 
           <fieldset>
-            <legend>캐릭터</legend>
+            <legend data-i18n="legend_pet_char">캐릭터</legend>
             <div id="pet-kind-grid" class="option-cards"></div>
             <div data-banner-slot="pet"></div>
             <div class="upload" data-pet-kind="image">
@@ -230,7 +282,7 @@
                     <circle cx="9" cy="10" r="1.8" />
                     <path d="M21 16l-5-5-9 9" />
                   </svg>
-                  이미지 선택…
+                  <span data-i18n="btn_pick_image">이미지 선택…</span>
                 </button>
                 <button type="button" id="pet-cutout-pick-btn">
                   <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
@@ -238,21 +290,268 @@
                     <circle cx="6" cy="18" r="3" />
                     <path d="M8.1 8.1L20 20M8.1 15.9L20 4" />
                   </svg>
-                  사진 누끼 따기…
+                  <span data-i18n="btn_pick_cutout">사진 누끼 따기…</span>
                 </button>
               </div>
               <input type="file" id="pet-image-input" accept=".png,.webp,.gif,.jpg,.jpeg" hidden />
               <input type="file" id="pet-cutout-input" accept=".png,.webp,.jpg,.jpeg" hidden />
-              <p class="form-note">직접 권리를 가진 이미지만 사용하세요. 오른쪽을 바라보는 이미지가 자연스럽습니다.</p>
+              <p class="form-note" data-i18n="pet_rights_note">직접 권리를 가진 이미지만 사용하세요. 오른쪽을 바라보는 이미지가 자연스럽습니다.</p>
             </div>
-            <label class="field" data-pet-kind-not="image"><span>털 색상</span>
+            <label class="field" data-pet-kind-not="image"><span><span data-i18n="label_pet_color">털 색상</span> <span class="pro-badge" data-i18n="pro_badge">PRO</span></span>
               <input type="color" name="pet_color" /><output class="mono" data-for="pet_color"></output></label>
-            <label class="field"><span>크기</span>
+            <label class="field" data-pet-kind-not="image"><span data-i18n="label_pet_accessory">액세서리</span>
+              <div class="segmented" role="radiogroup" data-i18n-aria="label_pet_accessory" aria-label="액세서리">
+                <label><input type="radio" name="pet_accessory" value="none" /><span data-i18n="pet_acc_none">없음</span></label>
+                <label><input type="radio" name="pet_accessory" value="glasses" /><span data-i18n="pet_acc_glasses">안경</span></label>
+                <label><input type="radio" name="pet_accessory" value="beret" /><span data-i18n="pet_acc_beret">베레모</span></label>
+                <label><input type="radio" name="pet_accessory" value="muffler" /><span data-i18n="pet_acc_muffler">머플러</span></label>
+                <label><input type="radio" name="pet_accessory" value="headset" /><span data-i18n="pet_acc_headset">헤드셋</span></label>
+              </div>
+              <span></span>
+            </label>
+            <label class="field"><span data-i18n="label_size">크기</span>
               <input type="range" name="pet_size" min="48" max="160" step="8" /><output data-for="pet_size" data-format="px"></output></label>
-            <label class="field"><span>걷기 속도</span>
+            <label class="field"><span data-i18n="label_pet_speed">걷기 속도</span>
               <input type="range" name="pet_speed" min="1" max="10" step="1" /><output data-for="pet_speed"></output></label>
           </fieldset>
+
+          <fieldset>
+            <legend data-i18n="legend_pet_pomodoro">포모도로 타이머</legend>
+            <label class="field"><span data-i18n="label_pomodoro_work">집중 시간</span>
+              <input type="range" name="pomodoro_work_min" min="5" max="90" step="5" /><output data-for="pomodoro_work_min" data-format="min"></output></label>
+            <label class="field"><span data-i18n="label_pomodoro_break">휴식 시간</span>
+              <input type="range" name="pomodoro_break_min" min="1" max="30" step="1" /><output data-for="pomodoro_break_min" data-format="min"></output></label>
+          </fieldset>
         </form>
+      </section>
+
+      <!-- v0.4 AI 펫 탭 -->
+      <section class="layout-single" data-tab-panel="ai" hidden>
+        <fieldset id="ai-settings-fieldset">
+          <legend data-i18n="legend_ai_settings">AI 펫 어시스턴트</legend>
+          <div class="field-stack">
+            <label class="field"><span data-i18n="label_ai_provider">AI 프로바이더</span>
+              <div class="segmented" role="radiogroup" data-i18n-aria="label_ai_provider" aria-label="AI 프로바이더">
+                <label><input type="radio" name="ai_provider" value="gemini" /><span data-i18n="ai_provider_gemini">Gemini</span></label>
+                <label><input type="radio" name="ai_provider" value="openai" /><span data-i18n="ai_provider_openai">OpenAI</span></label>
+                <label><input type="radio" name="ai_provider" value="claude" /><span data-i18n="ai_provider_claude">Claude</span></label>
+                <label><input type="radio" name="ai_provider" value="ollama" /><span data-i18n="ai_provider_ollama">Ollama (로컬)</span></label>
+              </div>
+              <span></span>
+            </label>
+            <label class="field" id="ai-api-key-row"><span data-i18n="label_ai_api_key">API 키</span>
+              <div class="license-row">
+                <input type="password" class="mono" id="ai-api-key" autocomplete="off" spellcheck="false" />
+                <button type="button" id="ai-api-key-toggle" data-i18n-title="ai_api_key_toggle" title="API 키 표시/숨기기">👁</button>
+              </div>
+              <span></span>
+            </label>
+            <label class="field"><span data-i18n="label_ai_model">모델명</span>
+              <div class="field-stack">
+                <select id="ai-model-select" class="mono" hidden></select>
+                <input type="text" class="mono" id="ai-model" autocomplete="off" spellcheck="false" />
+              </div>
+              <span></span>
+            </label>
+            <label class="field" id="ai-base-url-row" hidden><span data-i18n="label_ai_base_url">로컬 URL</span>
+              <input type="url" class="mono" id="ai-base-url" autocomplete="off" spellcheck="false" />
+              <span></span>
+            </label>
+            <div class="field-stack">
+              <label class="field"><span data-i18n="label_ai_bubble_shortcut">말풍선 단축키</span>
+                <input type="text" class="mono" id="ai-bubble-shortcut" autocomplete="off" spellcheck="false" placeholder="Ctrl+Alt+A" />
+                <span></span>
+              </label>
+              <p class="form-note" data-i18n-html="ai_bubble_shortcut_note">어디서나 AI 펫 말풍선을 여닫는 전역 단축키입니다. 예: <kbd>Ctrl+Alt+A</kbd></p>
+            </div>
+            <div class="field-stack">
+              <label class="field"><span>고스트 모드 단축키</span>
+                <input type="text" class="mono" id="ai-ghost-shortcut" autocomplete="off" spellcheck="false" placeholder="Ctrl+Shift+G" />
+                <span></span>
+              </label>
+              <label class="field"><span>고스트 투명도</span>
+                <input type="range" id="ai-ghost-opacity" min="15" max="80" step="5" value="36" />
+                <span class="mono" id="ai-ghost-opacity-value">36%</span>
+              </label>
+              <p class="form-note">고스트 모드를 켜고 끄는 단축키(예: <kbd>Ctrl+Shift+G</kbd>)와 반투명 불투명도를 설정합니다.</p>
+            </div>
+            <div class="field-stack">
+              <label class="field"><span data-i18n="label_ai_note_file_path">노트 파일 경로</span>
+                <div class="license-row">
+                  <input type="text" class="mono" id="ai-note-file-path" autocomplete="off" spellcheck="false" />
+                  <button type="button" id="ai-note-browse-btn" data-i18n="btn_browse">찾아보기…</button>
+                </div>
+                <span></span>
+              </label>
+              <p class="form-note" data-i18n="ai_note_file_note">말풍선의 '노트에 기입' 버튼으로 정리 내용을 이어쓸 Markdown(.md) 파일 경로입니다.</p>
+            </div>
+            <div class="field-stack">
+              <label class="field"><span>팀 웹훅 URL</span>
+                <input type="url" class="mono" id="ai-webhook-url" autocomplete="off" spellcheck="false" placeholder="https://hooks.slack.com/services/… 또는 Discord 웹훅" />
+                <span></span>
+              </label>
+              <p class="form-note">Slack 또는 Discord 웹훅 URL을 등록하면 노트 미리보기에서 원클릭으로 브리핑을 전송할 수 있습니다.</p>
+            </div>
+            <div class="field-stack">
+              <label class="field"><span>AX 브리핑 알림 시각</span>
+                <input type="time" class="mono" id="ai-briefing-time" />
+                <span></span>
+              </label>
+              <p class="form-note">매일 지정한 시각(예: 17:50)에 펫이 오늘의 할 일과 노트를 모은 AX 브리핑 작성을 제안합니다. (비워두면 끔)</p>
+            </div>
+            <div class="upload-actions">
+              <button type="button" id="ai-test-btn" data-i18n="btn_ai_test">연결 테스트</button>
+              <button type="button" class="primary" id="ai-save-btn" data-i18n="btn_ai_save">AI 설정 저장</button>
+            </div>
+            <p id="ai-status" class="status-line"></p>
+            <p class="form-note" data-i18n="ai_dpapi_note">API 키는 Windows DPAPI로 암호화되어 이 PC에만 안전하게 보관되며, AI 요청 시에만 선택한 프로바이더로 직접 전송됩니다.</p>
+          </div>
+        </fieldset>
+
+        <fieldset id="ai-roles-skills-fieldset">
+          <legend><span data-i18n="legend_ai_roles_skills">AI 역할 &amp; 커스텀 스킬</span> <span class="pro-badge" data-i18n="pro_badge">PRO</span></legend>
+          <div data-banner-slot="ai-skills"></div>
+          <div class="field-stack">
+            <label class="field"><span data-i18n="label_ai_default_role">기본 AI 역할</span>
+              <div class="segmented" role="radiogroup" data-i18n-aria="label_ai_default_role" aria-label="기본 AI 역할">
+                <label><input type="radio" name="ai_role" value="general" /><span data-i18n="role_general">일반</span></label>
+                <label><input type="radio" name="ai_role" value="dev" /><span data-i18n="role_dev">개발</span></label>
+                <label><input type="radio" name="ai_role" value="writer" /><span data-i18n="role_writer">문서</span></label>
+                <label><input type="radio" name="ai_role" value="tutor" /><span data-i18n="role_tutor">학습</span></label>
+                <label><input type="radio" name="ai_role" value="coach" /><span data-i18n="role_coach">코치</span></label>
+              </div>
+              <span></span>
+            </label>
+            <div class="skills-header">
+              <span class="skills-title" data-i18n="label_custom_skills">커스텀 퀵 스킬 (최대 4개)</span>
+              <span class="badge" id="ai-skills-count">0/4</span>
+            </div>
+            <div id="ai-skill-slots" class="skill-slots"></div>
+            <div class="upload-actions">
+              <button type="button" id="ai-skill-add-btn" data-i18n="btn_add_skill">+ 스킬 추가</button>
+              <button type="button" class="primary" id="ai-skills-save-btn" data-i18n="btn_ai_save">AI 설정 저장</button>
+            </div>
+          </div>
+        </fieldset>
+
+        <fieldset id="wellness-fieldset">
+          <legend><span data-i18n="legend_wellness">웰니스 리마인더</span> <span class="pro-badge" data-i18n="pro_badge">PRO</span></legend>
+          <div data-banner-slot="wellness"></div>
+          <div class="field-stack">
+            <label class="field"><span data-i18n="label_wellness_interval">휴식 알림 주기</span>
+              <div class="segmented" role="radiogroup" data-i18n-aria="label_wellness_interval" aria-label="휴식 알림 주기">
+                <label><input type="radio" name="wellness_interval_min" value="0" /><span data-i18n="wellness_off">끄기</span></label>
+                <label><input type="radio" name="wellness_interval_min" value="30" /><span data-i18n="wellness_30">30분</span></label>
+                <label><input type="radio" name="wellness_interval_min" value="45" /><span data-i18n="wellness_45">45분</span></label>
+                <label><input type="radio" name="wellness_interval_min" value="60" /><span data-i18n="wellness_60">60분</span></label>
+              </div>
+              <span></span>
+            </label>
+            <p class="form-note" data-i18n="wellness_note">기본값은 꺼짐입니다. 전체 화면 앱 실행 중에는 알림을 띄우지 않습니다.</p>
+          </div>
+        </fieldset>
+      </section>
+
+      <!-- S10 Pro / 정보 탭 -->
+      <section class="layout-single" data-tab-panel="pro" hidden>
+        <fieldset>
+          <legend data-i18n="legend_language">언어</legend>
+          <div class="field-stack">
+            <label class="field"><span data-i18n="label_language">표시 언어</span>
+              <div class="segmented" role="radiogroup" data-i18n-aria="label_language" aria-label="표시 언어">
+                <label><input type="radio" name="app_language" value="auto" /><span data-i18n="lang_auto">자동 (시스템)</span></label>
+                <label><input type="radio" name="app_language" value="ko" /><span data-i18n="lang_ko">한국어</span></label>
+                <label><input type="radio" name="app_language" value="en" /><span data-i18n="lang_en">English</span></label>
+              </div>
+              <span></span>
+            </label>
+            <p class="form-note" data-i18n="lang_note">"자동"은 Windows 표시 언어에 따라 한국어 또는 영어로 표시합니다.</p>
+          </div>
+        </fieldset>
+
+        <fieldset id="license-fieldset">
+          <legend data-i18n="legend_pro_license">Wobble Pro &amp; 라이선스</legend>
+          <div class="plan-card" id="plan-card" data-plan="free">
+            <div class="plan-card-head">
+              <span class="plan-pill" id="plan-card-badge" data-plan="free">Free</span>
+              <span class="plan-card-title" id="plan-card-title">Wobble Free 사용 중</span>
+            </div>
+            <p class="plan-card-desc" id="plan-card-desc"></p>
+            <div class="trial-progress" id="trial-progress" hidden>
+              <div class="trial-bar"><div class="trial-bar-fill" id="trial-bar-fill"></div></div>
+              <small class="form-note" id="trial-bar-label"></small>
+            </div>
+            <div class="upload-actions">
+              <button type="button" class="primary" id="start-trial-btn" data-i18n="btn_start_trial">7일 무료 체험 시작</button>
+              <button type="button" id="buy-pro-btn" data-i18n="btn_buy_pro">Pro 구매 안내</button>
+            </div>
+          </div>
+
+          <div data-banner-slot="license"></div>
+
+          <div class="field-stack" id="license-entry">
+            <label class="field"><span data-i18n="label_license_key">라이선스 키</span>
+              <div class="license-row">
+                <input type="text" class="mono" id="license-key-input" placeholder="WOB1.eyJ2IjoxLC..." spellcheck="false" autocomplete="off" />
+                <button type="button" class="primary" id="activate-license-btn" data-i18n="btn_activate">활성화</button>
+              </div>
+              <span></span>
+            </label>
+            <p class="form-note" data-i18n="license_note">인터넷 연결 없이 내장 공개키로 즉시 검증 · 개인 최대 3대 기기 · 개인정보 미전송</p>
+          </div>
+
+          <div class="field-stack" id="license-active" hidden>
+            <label class="field"><span data-i18n="label_license_key">라이선스 키</span>
+              <div class="license-row">
+                <input type="text" class="mono" id="license-key-masked" readonly />
+                <button type="button" id="deactivate-license-btn" data-i18n="btn_deactivate">라이선스 해제</button>
+              </div>
+              <span></span>
+            </label>
+          </div>
+        </fieldset>
+
+        <fieldset id="usage-stats-fieldset">
+          <legend data-i18n="legend_usage_stats">Wobble과 함께한 기록</legend>
+          <p class="stats-headline" id="stats-headline"></p>
+          <div class="stats-grid">
+            <div class="stat-card">
+              <span class="stat-label" data-i18n="stats_ai_helps">AI 도움</span>
+              <strong class="stat-value" id="stat-ai-helps">0</strong>
+            </div>
+            <div class="stat-card">
+              <span class="stat-label" data-i18n="stats_pomodoros">포모도로 완료</span>
+              <strong class="stat-value" id="stat-pomodoros">0</strong>
+            </div>
+            <div class="stat-card">
+              <span class="stat-label" data-i18n="stats_todos_done">할 일 완료</span>
+              <strong class="stat-value" id="stat-todos-done">0</strong>
+            </div>
+          </div>
+          <p class="form-note" data-i18n="stats_privacy_note">모든 기록은 이 PC에만 저장되며 외부 서버로 전송되지 않습니다.</p>
+        </fieldset>
+
+        <fieldset>
+          <legend><span data-i18n="legend_app_icon">앱 아이콘</span> <span class="pro-badge" data-i18n="pro_badge">PRO</span></legend>
+          <div data-banner-slot="app-icon"></div>
+          <div class="option-cards" id="app-icon-cards"></div>
+        </fieldset>
+
+        <fieldset>
+          <legend data-i18n="legend_about">정보 및 약관</legend>
+          <div class="about-head">
+            <div>
+              <strong id="app-version">Wobble</strong>
+              <p class="form-note" data-i18n="about_summary">Windows 10/11 (64-bit) · 오프라인 우선 · 무텔레메트리</p>
+            </div>
+            <button type="button" id="open-notices-btn" data-i18n="btn_notices">오픈소스 라이선스 보기</button>
+          </div>
+          <ul class="about-list">
+            <li data-i18n="about_privacy">개인정보: 사용 데이터·이미지·기기 정보를 외부 서버로 전송하지 않습니다.</li>
+            <li data-i18n="about_rights">이미지 권리: 직접 권리를 가진 이미지만 사용하세요.</li>
+            <li data-i18n="about_legal">라이선스 &amp; 고지: Pro는 1회 구매 영구 라이선스(개인 최대 3대)입니다. Wobble은 Microsoft PowerToys와 관련 없는 독립 프로젝트입니다.</li>
+          </ul>
+        </fieldset>
       </section>
     </div>
 
@@ -260,7 +559,7 @@
     <div id="drop-overlay" class="drop-overlay" hidden>
       <div class="drop-head">
         <p class="drop-heading" id="drop-heading">여기에 놓아 커서 이미지로 사용</p>
-        <p class="drop-hint">PNG, WebP, GIF, JPG · 10MB 이하</p>
+        <p class="drop-hint" data-i18n="drop_hint">PNG, WebP, GIF, JPG · 10MB 이하</p>
       </div>
       <div class="drop-targets">
         <div class="drop-target" data-drop-action="use">
@@ -269,7 +568,7 @@
             <circle cx="9" cy="10" r="1.8" />
             <path d="M21 16l-5-5-9 9" />
           </svg>
-          <strong>그대로 사용</strong>
+          <strong data-i18n="drop_use_title">그대로 사용</strong>
           <span id="drop-use-desc">이미지를 커서로 바로 지정</span>
         </div>
         <div class="drop-target" data-drop-action="cutout">
@@ -278,8 +577,8 @@
             <circle cx="6" cy="18" r="3" />
             <path d="M8.1 8.1L20 20M8.1 15.9L20 4" />
           </svg>
-          <strong>누끼 따서 사용</strong>
-          <span>배경을 지우고 다듬기</span>
+          <strong data-i18n="drop_cutout_title">누끼 따서 사용</strong>
+          <span data-i18n="drop_cutout_desc">배경을 지우고 다듬기</span>
         </div>
       </div>
     </div>
@@ -287,7 +586,7 @@
     <!-- S5 누끼 편집 창 (설정 폼 입력 이벤트와 섞이지 않도록 form 밖에 배치) -->
     <dialog id="cutout-dialog" class="dialog" aria-labelledby="cutout-title">
       <div class="dialog-head">
-        <h2 class="dialog-title" id="cutout-title">사진 누끼 따기</h2>
+        <h2 class="dialog-title" id="cutout-title" data-i18n="cutout_title">사진 누끼 따기</h2>
         <span class="badge" id="cutout-target">커서 이미지</span>
       </div>
       <div class="cutout-stage checkerboard" id="cutout-stage">
@@ -296,44 +595,52 @@
         <div class="stage-loading" id="cutout-loading" hidden>
           <div class="spinner"></div>
           <div class="progress"></div>
-          <span>배경을 지우는 중입니다…</span>
+          <span data-i18n="cutout_loading">배경을 지우는 중입니다…</span>
         </div>
       </div>
       <p id="cutout-status" class="status-line"></p>
+      <div data-banner-slot="cutout"></div>
       <div class="cutout-toolbar">
-        <div class="segmented" role="radiogroup" aria-label="브러시">
-          <label><input type="radio" name="cutout-tool" value="erase" checked /> 지우개</label>
-          <label><input type="radio" name="cutout-tool" value="restore" /> 복원</label>
+        <div class="segmented" role="radiogroup" data-i18n-aria="cutout_brush_aria" aria-label="브러시">
+          <label><input type="radio" name="cutout-tool" value="erase" checked /><span data-i18n="cutout_tool_erase">지우개</span></label>
+          <label><input type="radio" name="cutout-tool" value="restore" /><span data-i18n="cutout_tool_restore">복원</span></label>
         </div>
-        <label class="field"><span>브러시 크기</span>
+        <label class="field"><span data-i18n="cutout_brush_size">브러시 크기</span>
           <input type="range" id="cutout-brush-size" min="4" max="80" value="24" /><output id="cutout-brush-value">24</output></label>
         <div class="history">
-          <button type="button" class="ghost" id="cutout-undo" title="되돌리기 (Ctrl+Z)" aria-label="되돌리기">
+          <button type="button" id="cutout-undo" title="Ctrl+Z">
             <svg class="icon" viewBox="0 0 16 16" aria-hidden="true">
               <path d="M5 3L2 6l3 3" />
               <path d="M2 6h7.5a4 4 0 0 1 0 8H7" />
             </svg>
+            <span data-i18n="cutout_undo">되돌리기</span>
           </button>
-          <button type="button" class="ghost" id="cutout-redo" title="다시 실행 (Ctrl+Y)" aria-label="다시 실행">
+          <button type="button" id="cutout-redo" title="Ctrl+Shift+Z / Ctrl+Y">
             <svg class="icon" viewBox="0 0 16 16" aria-hidden="true">
               <path d="M11 3l3 3-3 3" />
               <path d="M14 6H6.5a4 4 0 0 0 0 8H9" />
             </svg>
+            <span data-i18n="cutout_redo">다시 실행</span>
           </button>
         </div>
       </div>
-      <div id="cutout-banner-slot" data-banner-slot="cutout"></div>
       <div class="dialog-actions">
-        <button type="button" class="ghost" id="cutout-retry">
-          <svg class="icon" viewBox="0 0 16 16" aria-hidden="true">
-            <path d="M13.5 8A5.5 5.5 0 0 1 3.6 11.3M2.5 8a5.5 5.5 0 0 1 9.9-3.3" />
-            <path d="M12.6 1.8v3h-3M3.4 14.2v-3h3" />
-          </svg>
-          자동 누끼 다시
-        </button>
+        <button type="button" id="cutout-retry" data-i18n="cutout_retry">자동 누끼 다시</button>
         <span class="spacer"></span>
-        <button type="button" id="cutout-cancel">취소 <kbd>Esc</kbd></button>
-        <button type="button" class="primary" id="cutout-apply">적용</button>
+        <button type="button" id="cutout-cancel"><span data-i18n="btn_cancel">취소</span> <kbd>Esc</kbd></button>
+        <button type="button" id="cutout-apply" class="primary" data-i18n="btn_apply">적용</button>
+      </div>
+    </dialog>
+
+    <!-- 오픈소스 라이선스 고지 대화상자 -->
+    <dialog id="notices-dialog" class="dialog" aria-labelledby="notices-dialog-title">
+      <div class="dialog-head">
+        <h2 class="dialog-title" id="notices-dialog-title" data-i18n="notices_title">오픈소스 라이선스 고지</h2>
+      </div>
+      <pre class="notices-pre" id="notices-content"></pre>
+      <div class="dialog-actions">
+        <span class="spacer"></span>
+        <button type="button" class="primary" id="notices-close-btn" data-i18n="btn_close">닫기</button>
       </div>
     </dialog>
 

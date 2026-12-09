@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Package
+  xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  IgnorableNamespaces="uap rescap">
+
+  <!--
+    Microsoft Store 등록 전 Partner Center의 실제 앱 ID 정보로 교체하십시오:
+    - Name: Partner Center에서 예약한 Package Family Name 접두사 (예: "12345YourName.Wobble")
+    - Publisher: Partner Center의 Publisher CN (예: "CN=XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX")
+    - Version: 4자리 버전 형식 필수 (예: "0.2.0.0")
+  -->
+  <Identity
+    Name="com.wobble.app"
+    Publisher="CN=WobblePublisher"
+    Version="0.2.0.0"
+    ProcessorArchitecture="x64" />
+
+  <Properties>
+    <DisplayName>Wobble</DisplayName>
+    <PublisherDisplayName>Wobble</PublisherDisplayName>
+    <Logo>Assets\StoreLogo.png</Logo>
+  </Properties>
+
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.19041.0" MaxVersionTested="10.0.26100.0" />
+  </Dependencies>
+
+  <Resources>
+    <Resource Language="ko-KR" />
+    <Resource Language="en-US" />
+  </Resources>
+
+  <Applications>
+    <Application
+      Id="Wobble"
+      Executable="wobble.exe"
+      EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements
+        DisplayName="Wobble"
+        Description="마우스를 흔들면 커서가 크게 보이고 클릭 물결·스포트라이트·데스크톱 펫을 제공하는 오프라인 Windows 커서 도우미 / Offline cursor spotlight, click ripple &amp; desktop pet utility"
+        BackgroundColor="transparent"
+        Square150x150Logo="Assets\Square150x150Logo.png"
+        Square44x44Logo="Assets\Square44x44Logo.png">
+        <uap:DefaultTile
+          Square71x71Logo="Assets\Square71x71Logo.png"
+          Square310x310Logo="Assets\Square310x310Logo.png" />
+      </uap:VisualElements>
+    </Application>
+  </Applications>
+
+  <Capabilities>
+    <!-- Win32 전역 커서 추적·SetSystemCursor·GetAsyncKeyState·SHQueryUserNotificationState 실행 필수 권한 -->
+    <rescap:Capability Name="runFullTrust" />
+  </Capabilities>
+</Package>

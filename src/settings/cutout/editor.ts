@@ -1,14 +1,14 @@
 import { clearbanner, notify, svgicon } from "../../shared/feedback";
+import { t } from "../../shared/i18n";
 import { MASK_SIZE, predictmask } from "./model";
 
-/** 누끼 편집 대상 표시용 꼬리표 */
-export type CutoutTarget = "커서 이미지" | "펫 이미지";
+/** 누끼 편집 대상 구분 */
+export type CutoutTarget = "cursor" | "pet";
 
 const WORK_MAX = 1024; // 편집 작업 해상도 (긴 변 기준)
 const OUTPUT_MAX = 512; // 저장 이미지 최대 크기
 const ALPHA_THRESHOLD = 10; // 잘라낼 때 남은 영역으로 볼 최소 알파값
 const HISTORY_LIMIT = 20; // 되돌리기 최대 단계 (1단계 = 마스크 1장, 최대 약 4MB)
-const EMPTY_MASK_MESSAGE = "남은 영역이 없습니다. 복원 브러시로 되살려 주세요.";
 
 const dialog = document.getElementById("cutout-dialog") as HTMLDialogElement;
 const targetel = document.getElementById("cutout-target") as HTMLElement;
@@ -118,7 +118,7 @@ async function automask(record: boolean) {
   const seq = sessionseq;
   if (record) pushhistory();
   clearbanner("cutout");
-  setstatus("", "배경을 지우는 중입니다… (처음에는 모델을 불러오느라 몇 초 걸립니다)");
+  setstatus("", t("cutout_status_loading"));
   setloading(true);
   // 상태 문구와 진행 막대가 먼저 화면에 그려지도록 한 프레임 양보
   await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve)));
@@ -142,14 +142,14 @@ async function automask(record: boolean) {
     sctx.putImageData(imagedata, 0, 0);
     // 모델 해상도 마스크를 작업 해상도로 부드럽게 확대
     maskctx.drawImage(small, 0, 0, maskcanvas.width, maskcanvas.height);
-    setstatus("", "지우개·복원 브러시로 가장자리를 다듬은 뒤 적용을 누르세요.");
+    setstatus("", t("cutout_status_ready"));
   } catch (error) {
     if (seq !== sessionseq) return;
     // 실패 시 전체를 남기고 수동 편집만 가능하게 함 (오류 원문은 개발 로그로만 기록)
     console.error("자동 누끼 실패:", error);
     maskctx.fillStyle = "#fff";
     maskctx.fillRect(0, 0, maskcanvas.width, maskcanvas.height);
-    setstatus("warning", "자동 누끼에 실패했습니다. 브러시로 직접 지워 주세요.");
+    setstatus("warning", t("cutout_status_failed"));
   }
   setloading(false);
   redraw();
@@ -202,7 +202,7 @@ function exportpng(): Promise<Blob> {
       }
     }
   }
-  if (maxx < 0) return Promise.reject(new Error(EMPTY_MASK_MESSAGE));
+  if (maxx < 0) return Promise.reject(new Error("EMPTY_MASK"));
 
   const cropw = maxx - minx + 1;
   const croph = maxy - miny + 1;
@@ -261,13 +261,13 @@ dialog.addEventListener("keydown", (event) => {
 });
 
 /** 사진으로 누끼 편집 창을 연다. 적용하면 PNG Blob, 취소하면 null을 반환한다. */
-export async function opencutout(file: File, target: CutoutTarget = "커서 이미지"): Promise<Blob | null> {
+export async function opencutout(file: File, target: CutoutTarget = "cursor"): Promise<Blob | null> {
   let bitmap: ImageBitmap;
   try {
     bitmap = await createImageBitmap(file);
   } catch (error) {
     console.error("누끼 이미지 열기 실패:", error);
-    throw new Error("이미지 파일이 손상되었거나 형식이 맞지 않습니다.");
+    throw new Error(t("err_corrupt"));
   }
   const scale = Math.min(1, WORK_MAX / Math.max(bitmap.width, bitmap.height));
   const width = Math.round(bitmap.width * scale);
@@ -290,7 +290,7 @@ export async function opencutout(file: File, target: CutoutTarget = "커서 이�
   redostack = [];
   updatehistorybuttons();
   clearbanner("cutout");
-  targetel.textContent = target;
+  targetel.textContent = t(target === "pet" ? "cutout_target_pet" : "cutout_target_cursor");
 
   dialog.showModal();
   void automask(false);
@@ -301,16 +301,11 @@ export async function opencutout(file: File, target: CutoutTarget = "커서 이�
         resolve(await exportpng());
         dialog.close();
       } catch (error) {
-        if (error instanceof Error && error.message === EMPTY_MASK_MESSAGE) {
-          notify("cutout", "danger", EMPTY_MASK_MESSAGE);
+        if (error instanceof Error && error.message === "EMPTY_MASK") {
+          notify("cutout", "danger", t("cutout_empty_err"));
         } else {
           console.error("누끼 PNG 변환 실패:", error);
-          notify(
-            "cutout",
-            "danger",
-            "이미지를 만들지 못했습니다.",
-            "다시 적용을 눌러 보세요. 계속되면 다른 사진으로 시도해 주세요.",
-          );
+          notify("cutout", "danger", t("cutout_export_err"), t("cutout_export_desc"));
         }
       }
     };

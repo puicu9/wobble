@@ -10,15 +10,87 @@
   stroke-linejoin: round;
 }
 
-/* 탭 줄 오른쪽 자동 저장 표시 */
-.save-state {
+/* 탭 줄 오른쪽 플랜 상태 알약 + 자동 저장 표시 */
+.plan-pill {
   margin-left: auto;
+  align-self: center;
+  padding: 2px 10px;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--border-strong);
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: var(--fw-semibold);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.plan-pill[data-plan="trial"] {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent-text);
+}
+
+.plan-pill[data-plan="expired"] {
+  background: var(--warning-soft);
+  border-color: var(--warning-border);
+  color: var(--warning);
+}
+
+.plan-pill[data-plan="pro"] {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+  font-weight: 700;
+}
+
+.save-state {
+  margin-left: var(--space-2);
   align-self: center;
   display: flex;
   align-items: center;
   gap: var(--space-1);
   font-size: var(--fs-xs);
   color: var(--muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+/* PRO 기능 배지 */
+.pro-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: var(--radius-full);
+  background: var(--accent-soft);
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  color: var(--accent-text);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+:root[data-pro="true"] .pro-badge {
+  background: var(--surface-2);
+  border-color: var(--border);
+  color: var(--muted);
+}
+
+/* 라이선스 기능 OFF: PRO 배지·플랜 표시·라이선스 카드 숨김 */
+:root[data-licensing="off"] .pro-badge,
+:root[data-licensing="off"] .card-pro-badge,
+:root[data-licensing="off"] #plan-pill,
+:root[data-licensing="off"] #license-fieldset {
+  display: none !important;
+}
+
+.card-pro-badge {
+  position: absolute;
+  top: -5px;
+  right: -4px;
+  z-index: 2;
 }
 
 .save-state .icon {

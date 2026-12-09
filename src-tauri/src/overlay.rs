@@ -25,6 +25,11 @@ pub fn set_paused(paused: bool) {
     PAUSED.store(paused, Ordering::Relaxed);
 }
 
+/// 현재 흔들기 감지 일시정지 여부를 반환한다.
+pub fn is_paused() -> bool {
+    PAUSED.load(Ordering::Relaxed)
+}
+
 /// 오버레이 표시 상태
 enum OverlayState {
     Idle,

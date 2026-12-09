@@ -1,0 +1,306 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Wobble AI Pet</title>
+    <link rel="stylesheet" href="/src/shared/transparent.css" />
+    <link rel="stylesheet" href="/src/pet-bubble/pet-bubble.css" />
+    <script type="module" src="/src/pet-bubble/main.ts"></script>
+  </head>
+  <body>
+    <div class="bubble-root" id="bubble-root">
+      <div class="bubble-card" id="bubble-card" role="dialog" aria-labelledby="bubble-title">
+        <div class="bubble-main-pane">
+          <!-- 1단: 전용 드래그 타이틀바 (창 이동 & 상태 표시 & 창 제어) -->
+          <header class="bubble-topbar" data-tauri-drag-region>
+            <div class="bubble-brand" data-tauri-drag-region>
+              <span class="bubble-dot" aria-hidden="true" data-tauri-drag-region></span>
+              <span id="bubble-title" class="bubble-title" data-tauri-drag-region>Wobble AI</span>
+              <span id="bubble-status-pill" class="bubble-status-pill" role="status" hidden></span>
+            </div>
+            <div class="bubble-drag-grip" data-tauri-drag-region title="여기를 드래그해 창 이동">
+              <span class="drag-grip-dots" aria-hidden="true" data-tauri-drag-region></span>
+            </div>
+            <div class="bubble-window-controls">
+              <button type="button" id="quick-resize-toggle" class="icon-btn" aria-pressed="false" title="창 크게/작게 (400×480 ↔ 620×660)">
+                <svg viewBox="0 0 16 16" aria-hidden="true">
+                  <path d="M10 2h4v4M6 14H2v-4M14 2L9.5 6.5M2 14l4.5-4.5" />
+                </svg>
+              </button>
+              <button type="button" id="quick-pin" class="pin-pill-btn" aria-pressed="false" title="창 고정">
+                <span id="quick-pin-label">📌 고정</span>
+              </button>
+              <button type="button" id="quick-settings" class="icon-btn" title="설정 열기">
+                <svg viewBox="0 0 16 16" aria-hidden="true">
+                  <circle cx="8" cy="8" r="2.4" />
+                  <path d="M8 1.8l.9 1.6 1.8-.3.5 1.8 1.6.9-.7 1.7.7 1.7-1.6.9-.5 1.8-1.8-.3L8 14.2l-.9-1.6-1.8.3-.5-1.8-1.6-.9.7-1.7-.7-1.7 1.6-.9.5-1.8 1.8.3z" />
+                </svg>
+              </button>
+              <button type="button" id="quick-close" class="icon-btn" title="닫기 (Esc)">
+                <svg viewBox="0 0 16 16" aria-hidden="true">
+                  <path d="M4 4l8 8M12 4l-8 8" />
+                </svg>
+              </button>
+            </div>
+          </header>
+
+          <!-- 2단: 기능 메뉴바 (대화·노트·도구) -->
+          <nav class="bubble-menubar" aria-label="말풍선 메뉴">
+            <div class="menubar-group">
+              <button type="button" id="btn-new-chat" class="menu-pill-btn" disabled>새 대화</button>
+              <button type="button" id="quick-note-panel" class="menu-pill-btn" aria-pressed="false" title="노트 미리보기 패널">
+                <span>📝 노트</span>
+              </button>
+              <button type="button" id="btn-focus-chat" class="menu-pill-btn" aria-pressed="false" title="상단 도구 접고 대화에 집중">
+                <span>💬 집중</span>
+              </button>
+              <button type="button" id="quick-ghost" class="menu-pill-btn" aria-pressed="false" title="고스트 모드: 반투명 클릭 통과 (단축키 Ctrl+Shift+G)">
+                <span>👻 고스트</span>
+              </button>
+            </div>
+            <div class="menubar-group">
+              <div class="pomo-pill" id="quick-pomo-group">
+                <button type="button" id="quick-pomo-toggle" class="pomo-toggle-btn" title="포모도로">
+                  <span id="quick-pomo-icon">▶</span>
+                  <span id="quick-pomo-time" class="mono">25:00</span>
+                </button>
+                <button type="button" id="quick-pomo-reset" class="pomo-reset-btn" title="리셋">↺</button>
+              </div>
+              <button type="button" id="quick-pause" class="icon-btn" aria-pressed="false" title="커서 효과 일시정지">
+                <svg viewBox="0 0 16 16" aria-hidden="true">
+                  <rect x="4" y="3" width="2.8" height="10" rx="1" />
+                  <rect x="9.2" y="3" width="2.8" height="10" rx="1" />
+                </svg>
+              </button>
+              <button type="button" id="quick-spotlight" class="icon-btn" aria-pressed="false" title="스포트라이트">
+                <svg viewBox="0 0 16 16" aria-hidden="true">
+                  <circle cx="8" cy="8" r="4.5" />
+                  <path d="M8 1.5v1.5M8 13v1.5M1.5 8H3M13 8h1.5" />
+                </svg>
+              </button>
+            </div>
+          </nav>
+
+        <!-- S-7 웰니스 휴식 알림 배지 (조건부 노출) -->
+        <div id="wellness-alert-bar" class="wellness-alert-bar" role="status" hidden>
+          <span aria-hidden="true">💧</span>
+          <span id="wellness-alert-msg" class="wellness-msg">잠깐 물 한 잔 마시고 눈을 쉬어 볼까요?</span>
+          <button type="button" id="btn-wellness-ok" class="wellness-btn">확인</button>
+          <button type="button" id="btn-wellness-snooze" class="wellness-btn">10분 뒤</button>
+        </div>
+
+        <!-- P3-1 자동 스케줄 AX 브리핑 알림 배지 (조건부 노출) -->
+        <div id="briefing-alert-bar" class="wellness-alert-bar briefing-alert-bar" role="status" hidden>
+          <span aria-hidden="true">✨</span>
+          <span id="briefing-alert-msg" class="wellness-msg">오늘의 AX 업무 브리핑을 정리할 시간이에요!</span>
+          <button type="button" id="btn-briefing-now" class="wellness-btn">브리핑 만들기</button>
+          <button type="button" id="btn-briefing-dismiss" class="wellness-btn">닫기</button>
+        </div>
+
+        <!-- 대화 집중 모드 시 접히는 상단 도구 영역 -->
+        <div id="bubble-tools-collapsible" class="bubble-tools-collapsible">
+        <!-- 캡처 대상 선택 바 + 썸네일 미리보기 -->
+        <section class="bubble-capture-bar">
+          <div class="capture-controls">
+            <button type="button" id="btn-capture-region" class="capture-btn">🎯 화면/창 선택</button>
+            <button type="button" id="btn-capture-current" class="capture-btn">📷 현재 화면</button>
+          </div>
+          <div id="capture-preview" class="capture-preview" hidden>
+            <img id="capture-preview-img" class="capture-preview-img" alt="" />
+            <span id="capture-preview-title" class="capture-preview-title"></span>
+            <button type="button" id="btn-capture-clear" class="capture-clear-btn" title="첨부 이미지 해제">×</button>
+          </div>
+        </section>
+
+        <!-- 역할 선택기 + 메인 화면 분석 + 클립보드·커스텀 스킬 칩 -->
+        <section class="bubble-presets">
+          <div id="role-selector" class="role-selector" role="radiogroup" aria-label="AI 역할">
+            <button type="button" class="role-pill" role="radio" aria-checked="true" data-role="general">
+              <span data-role-label="general">일반</span>
+            </button>
+            <button type="button" class="role-pill" role="radio" aria-checked="false" data-role="dev">
+              <span data-role-label="dev">개발</span><span class="pro-mini-badge">PRO</span>
+            </button>
+            <button type="button" class="role-pill" role="radio" aria-checked="false" data-role="writer">
+              <span data-role-label="writer">문서</span><span class="pro-mini-badge">PRO</span>
+            </button>
+            <button type="button" class="role-pill" role="radio" aria-checked="false" data-role="tutor">
+              <span data-role-label="tutor">학습</span><span class="pro-mini-badge">PRO</span>
+            </button>
+            <button type="button" class="role-pill" role="radio" aria-checked="false" data-role="coach">
+              <span data-role-label="coach">코치</span><span class="pro-mini-badge">PRO</span>
+            </button>
+          </div>
+
+          <button type="button" id="btn-screen-analyze" class="primary-screen-btn">
+            <span aria-hidden="true">✨</span>
+            <span id="label-screen-analyze">이 화면 봐줘</span>
+          </button>
+
+          <div class="clip-chips">
+            <button type="button" class="chip-btn" data-ai-mode="translate" id="chip-translate">번역</button>
+            <button type="button" class="chip-btn" data-ai-mode="summarize" id="chip-summarize">3줄 요약</button>
+            <button type="button" class="chip-btn" data-ai-mode="explain_error" id="chip-explain-error">에러 해석</button>
+            <button type="button" class="chip-btn" data-ai-mode="polish" id="chip-polish">문장 다듬기</button>
+            <button type="button" class="chip-btn" data-ai-mode="organize" id="chip-organize">정리하기</button>
+          </div>
+
+          <div id="custom-skill-chips" class="custom-skill-chips"></div>
+        </section>
+
+        <!-- 접이식 Quick Todo 드로어 -->
+        <section class="todo-drawer" id="todo-drawer">
+          <div class="todo-drawer-head">
+            <button type="button" id="todo-toggle-btn" class="todo-toggle-btn" aria-expanded="false" aria-controls="todo-drawer-body">
+              <span id="todo-chevron" class="todo-chevron" aria-hidden="true">▸</span>
+              <span aria-hidden="true">✅</span>
+              <span id="todo-title-label">오늘의 할 일</span>
+              <span id="todo-count-pill" class="todo-count-pill">0개</span>
+            </button>
+            <button type="button" id="btn-todo-summary" class="todo-summary-btn">✨ AI 하루 요약/회고</button>
+          </div>
+          <div id="todo-drawer-body" class="todo-drawer-body" hidden>
+            <form id="todo-add-form" class="todo-add-form">
+              <input type="text" id="todo-input" maxlength="120" autocomplete="off" placeholder="할 일 추가 (Enter)…" />
+              <button type="submit" id="btn-todo-add" class="todo-add-btn">추가</button>
+            </form>
+            <ul id="todo-list" class="todo-list"></ul>
+          </div>
+        </section>
+        </div>
+
+        <!-- 응답 영역 -->
+        <section class="bubble-response" id="bubble-response" aria-live="polite">
+          <!-- E10 비파괴 Pro 전환 배너 -->
+          <div id="bubble-pro-banner" class="bubble-pro-banner" role="status" hidden>
+            <div class="bubble-pro-head">
+              <strong id="bubble-pro-title">Pro 전용 기능입니다.</strong>
+              <button type="button" id="btn-pro-close" class="banner-mini-close" title="닫기">×</button>
+            </div>
+            <p id="bubble-pro-desc" class="bubble-pro-desc"></p>
+            <div class="bubble-pro-actions">
+              <button type="button" id="btn-pro-trial" class="pro-cta-primary">7일 무료 체험 시작</button>
+              <button type="button" id="btn-pro-settings" class="pro-cta-secondary">설정에서 Pro 보기</button>
+            </div>
+          </div>
+
+          <p class="bubble-placeholder" id="bubble-placeholder">화면을 보거나 클립보드의 글을 바로 도와드릴게요!</p>
+
+          <!-- 다턴 대화 스레드 -->
+          <div id="chat-thread" class="chat-thread" hidden></div>
+
+          <div class="bubble-loading" id="bubble-loading" hidden>
+            <span class="mini-spinner" aria-hidden="true"></span>
+            <span id="label-thinking">생각하는 중…</span>
+          </div>
+
+          <div class="bubble-error" id="bubble-error" role="alert" hidden>
+            <strong class="bubble-error-title" id="bubble-error-title"></strong>
+            <p class="bubble-error-desc" id="bubble-error-desc"></p>
+            <button type="button" id="btn-error-settings" class="error-settings-btn" hidden>AI 설정 열기</button>
+          </div>
+
+          <p class="bubble-toast" id="bubble-toast" role="status" hidden></p>
+        </section>
+
+        <!-- 하단 다중 줄 입력창 + 화면/노트 첨부 토글 + 전송 -->
+        <form class="bubble-input-bar" id="bubble-form">
+          <button type="button" id="btn-attach-screen" class="attach-btn" aria-pressed="false" title="화면 첨부">
+            <span aria-hidden="true">📷</span>
+          </button>
+          <button type="button" id="btn-attach-notes" class="attach-btn" aria-pressed="false" title="내 노트 참고해 답변 (로컬 RAG)">
+            <span aria-hidden="true">📚</span>
+          </button>
+          <textarea
+            id="bubble-prompt-input"
+            rows="1"
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="무엇이든 물어보세요… (Shift+Enter 줄바꿈)"
+          ></textarea>
+          <button type="submit" id="btn-send" class="send-btn">전송</button>
+        </form>
+        </div>
+
+        <!-- 확장형 노트 미리보기 사이드 패널 -->
+        <aside id="note-side-pane" class="bubble-side-pane" aria-label="노트 미리보기" hidden>
+          <header class="note-pane-header">
+            <div class="note-pane-title-wrap">
+              <span class="note-pane-title">📝 노트 미리보기</span>
+              <div class="note-pane-file-row">
+                <select id="note-profile-select" class="note-profile-select" title="노트 프로필 전환">
+                  <option value="">기본</option>
+                  <option value="work">업무</option>
+                  <option value="dev">개발</option>
+                  <option value="meeting">회의</option>
+                </select>
+                <button type="button" id="btn-note-open-file" class="note-file-link" title="노트 파일 열기">
+                  <span id="note-pane-file" class="note-pane-file">Wobble_Notes.md</span>
+                </button>
+                <button type="button" id="btn-note-open-folder" class="note-folder-btn" title="노트 폴더 열기">📂</button>
+              </div>
+            </div>
+            <button type="button" id="btn-note-pane-close" class="icon-btn" title="패널 닫기">
+              <svg viewBox="0 0 16 16" aria-hidden="true">
+                <path d="M4 4l8 8M12 4l-8 8" />
+              </svg>
+            </button>
+          </header>
+
+          <div class="note-pane-tabs" role="tablist">
+            <button type="button" id="tab-note-compose" class="note-tab-btn" role="tab" aria-selected="true">작성 · 미리보기</button>
+            <button type="button" id="tab-note-history" class="note-tab-btn" role="tab" aria-selected="false">최근 기록</button>
+          </div>
+
+          <div id="note-compose-view" class="note-pane-body">
+            <label class="note-field-label" for="note-draft-title">제목 (선택)</label>
+            <input type="text" id="note-draft-title" class="note-title-input" maxlength="120" placeholder="예: 에러 해석 / 화면 요약" />
+
+            <label class="note-field-label" for="note-draft-content">저장할 내용</label>
+            <textarea id="note-draft-content" class="note-content-textarea" placeholder="응답 카드의 '노트에 기입'을 누르거나 직접 메모를 입력하세요."></textarea>
+
+            <div class="note-format-preview-wrap">
+              <span class="note-field-label">Markdown 저장 포맷 미리보기</span>
+              <pre id="note-format-preview" class="note-format-preview"></pre>
+            </div>
+
+            <div class="note-pane-actions">
+              <button type="button" id="btn-note-send-webhook" class="note-webhook-btn" title="설정에 등록된 Slack/Discord 웹훅으로 전송">📤 웹훅 전송</button>
+              <button type="button" id="btn-note-cancel" class="note-cancel-btn">취소</button>
+              <button type="button" id="btn-note-confirm-save" class="note-save-btn">노트에 저장</button>
+            </div>
+          </div>
+
+          <div id="note-history-view" class="note-pane-body" hidden>
+            <input
+              type="search"
+              id="note-history-search"
+              class="note-history-search"
+              placeholder="기록 검색 (제목·내용)…"
+              autocomplete="off"
+            />
+            <div id="note-history-list" class="note-history-list"></div>
+            <button type="button" id="btn-ax-briefing" class="ax-briefing-btn">
+              <span>✨ 오늘의 AX 업무 브리핑 만들기</span>
+            </button>
+          </div>
+        </aside>
+
+        <!-- 커스텀 창 크기 조절 핸들 (좌측 상단 + 우측/하단/우측 하단) -->
+        <div id="resize-handle-nw" class="bubble-resize-handle bubble-resize-nw" title="좌측 상단 드래그해 창 크기 조절 (더블클릭: 기본 크기)">
+          <svg viewBox="0 0 14 14" aria-hidden="true">
+            <path d="M1 5L5 1M1 9L9 1" />
+          </svg>
+        </div>
+        <div id="resize-handle-e" class="bubble-resize-handle bubble-resize-e" title="가로 크기 조절 (더블클릭: 기본 크기)"></div>
+        <div id="resize-handle-s" class="bubble-resize-handle bubble-resize-s" title="세로 크기 조절 (더블클릭: 기본 크기)"></div>
+        <div id="resize-handle-se" class="bubble-resize-handle bubble-resize-se" title="드래그해 창 크기 조절 (더블클릭: 기본 크기)">
+          <svg viewBox="0 0 14 14" aria-hidden="true">
+            <path d="M9 13L13 9M5 13L13 5" />
+          </svg>
+        </div>
+      </div>
+      <div class="bubble-tail" id="bubble-tail" aria-hidden="true"></div>
+    </div>
+  </body>
+</html>

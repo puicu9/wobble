@@ -31,13 +31,15 @@ export default defineConfig(() => ({
   optimizeDeps: {
     exclude: ["onnxruntime-web"],
   },
-  // 설정 창(index), 오버레이 창(overlay), 펫 창(pet), 스포트라이트·클릭 물결 창을 각각 빌드
+  // 설정 창(index), 오버레이 창(overlay), 펫 창(pet), 말풍선 창(pet-bubble), 스포트라이트·클릭 물결 창을 각각 빌드
   build: {
     rolldownOptions: {
       input: {
         main: "index.html",
         overlay: "overlay.html",
         pet: "pet.html",
+        petBubble: "pet-bubble.html",
+        regionSelect: "region-select.html",
         spotlight: "spotlight.html",
         ripple: "ripple.html",
       },

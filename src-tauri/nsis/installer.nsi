@@ -259,10 +259,10 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 !insertmacro MUI_PAGE_STARTMENU Application $AppStartMenuFolder
 
 ; 7. Installation page
-!define MUI_PAGE_HEADER_TEXT "Wobble 설치 중"
-!define MUI_PAGE_HEADER_SUBTEXT "Wobble을 설치하는 동안 잠시 기다려 주세요."
-!define MUI_INSTFILESPAGE_FINISHHEADER_TEXT "설치 완료"
-!define MUI_INSTFILESPAGE_FINISHHEADER_SUBTEXT "Wobble 설치가 완료되었습니다."
+!define MUI_PAGE_HEADER_TEXT "$(instHeader)"
+!define MUI_PAGE_HEADER_SUBTEXT "$(instSubheader)"
+!define MUI_INSTFILESPAGE_FINISHHEADER_TEXT "$(instFinishHeader)"
+!define MUI_INSTFILESPAGE_FINISHHEADER_SUBTEXT "$(instFinishSubheader)"
 !insertmacro MUI_PAGE_INSTFILES
 
 ; 8. Finish page 생략 (설치 완료 시 SetAutoClose true로 닫고 .onInstSuccess에서 즉시 Wobble 실행)
@@ -273,15 +273,15 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 !define MUI_PAGE_CUSTOMFUNCTION_SHOW un.ConfirmShow
 !define MUI_PAGE_CUSTOMFUNCTION_LEAVE un.ConfirmLeave
 !define MUI_PAGE_CUSTOMFUNCTION_PRE un.SkipIfPassive
-!define MUI_PAGE_HEADER_TEXT "Wobble 제거"
-!define MUI_PAGE_HEADER_SUBTEXT "이 컴퓨터에서 Wobble을 제거합니다."
+!define MUI_PAGE_HEADER_TEXT "$(uninstConfirmHeader)"
+!define MUI_PAGE_HEADER_SUBTEXT "$(uninstConfirmSubheader)"
 !insertmacro MUI_UNPAGE_CONFIRM
 
 ; 2. Uninstalling Page
-!define MUI_PAGE_HEADER_TEXT "Wobble 제거 중"
-!define MUI_PAGE_HEADER_SUBTEXT "Wobble을 제거하는 동안 잠시 기다려 주세요."
-!define MUI_INSTFILESPAGE_FINISHHEADER_TEXT "제거 완료"
-!define MUI_INSTFILESPAGE_FINISHHEADER_SUBTEXT "Wobble을 제거했습니다."
+!define MUI_PAGE_HEADER_TEXT "$(uninstHeader)"
+!define MUI_PAGE_HEADER_SUBTEXT "$(uninstSubheader)"
+!define MUI_INSTFILESPAGE_FINISHHEADER_TEXT "$(uninstFinishHeader)"
+!define MUI_INSTFILESPAGE_FINISHHEADER_SUBTEXT "$(uninstFinishSubheader)"
 !insertmacro MUI_UNPAGE_INSTFILES
 
 ;Languages

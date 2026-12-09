@@ -1,4 +1,5 @@
 import { listen } from "@tauri-apps/api/event";
+import { CHARACTERS, characterurl } from "../shared/characters";
 import { applycursor, imageurl, rendershape } from "../shared/cursor";
 import {
   beginsave,
@@ -8,10 +9,13 @@ import {
   initfeedback,
   notify,
   notifyimageerror,
+  notifypro,
+  refreshsavestate,
   renderfilechip,
   svgicon,
   toast,
 } from "../shared/feedback";
+import { applydomi18n, charlabel, setresolvedlang, t, type I18nKey } from "../shared/i18n";
 import {
   formatoutputs,
   getsettings,
@@ -19,27 +23,35 @@ import {
   savesettings,
   takefirstrunbanner,
   type AppSettings,
+  type LanguageInfo,
+  type RippleButton,
 } from "../shared/settings";
 import { readimagefile } from "./imagefile";
-import { initdropzone, type DropTab } from "./dropzone/dropzone";
+import { initdropzone } from "./dropzone/dropzone";
 import { initpetpanel } from "./pet/pet-panel";
+import { initpreset } from "./preset";
+import { initpropanel } from "./pro-panel";
+
+type TabName = "cursor" | "pet" | "ai" | "pro";
 
 const DEFAULT_EMOJI = "🐶";
-const SHAPES: { id: AppSettings["cursor_shape"]; name: string }[] = [
-  { id: "ring", name: "링" },
-  { id: "target", name: "과녁" },
-  { id: "crosshair", name: "십자선" },
-  { id: "arrow", name: "화살표" },
+const SHAPES: { id: AppSettings["cursor_shape"]; key: I18nKey }[] = [
+  { id: "ring", key: "shape_ring" },
+  { id: "target", key: "shape_target" },
+  { id: "crosshair", key: "shape_crosshair" },
+  { id: "arrow", key: "shape_arrow" },
 ];
 
 const form = document.getElementById("settings-form") as HTMLFormElement;
 const scrollel = document.getElementById("scroll") as HTMLElement;
 const firstrunbannerel = document.getElementById("firstrun-banner") as HTMLElement;
+const previewboxel = document.getElementById("preview-box") as HTMLElement;
 const previewel = document.getElementById("preview") as HTMLElement;
 const previewemptyel = document.getElementById("preview-empty") as HTMLElement;
 const previewtagel = document.getElementById("preview-tag") as HTMLElement;
 const hotspotmarkel = document.getElementById("preview-hotspot-mark") as HTMLElement;
 const shapecardsel = document.getElementById("shape-cards") as HTMLElement;
+const characterstripel = document.getElementById("character-strip") as HTMLElement;
 const filechipel = document.getElementById("cursor-file-chip") as HTMLElement;
 const imageinput = document.getElementById("image-input") as HTMLInputElement;
 const cutoutinput = document.getElementById("cutout-input") as HTMLInputElement;
@@ -47,107 +59,227 @@ const imagepickbtn = document.getElementById("image-pick-btn") as HTMLButtonElem
 const cutoutpickbtn = document.getElementById("cutout-pick-btn") as HTMLButtonElement;
 const emojinoteel = document.getElementById("emoji-note") as HTMLElement;
 
-let current: AppSettings;
+let savedcursor: AppSettings;
+let previewcursor: AppSettings;
 let savetimer: number | undefined;
 let latestsavetoken = 0;
 let renderseq = 0;
 let hasmissingimagebanner = false;
-let activetab: DropTab = "cursor";
-const tabscroll: Record<DropTab, number> = { cursor: 0, pet: 0 };
+let activetab: TabName = "cursor";
+let previewcharindex = 0;
+let previewcycletimer: number | undefined;
+const tabscroll: Record<TabName, number> = { cursor: 0, pet: 0, ai: 0, pro: 0 };
 
-/** 도형 선택 카드 4종을 생성한다. */
-shapecardsel.innerHTML = SHAPES.map(
-  ({ id, name }) =>
-    `<label class="option-card"><input type="radio" name="cursor_shape" value="${id}" /><span class="thumb">${rendershape({
-      cursor_shape: id,
-      fill_color: "#ffc800",
-      fill_opacity: 0.35,
-      stroke_color: "#ff9800",
-      stroke_width: 8,
-    })}</span>${name}</label>`,
-).join("");
+function switchtab(tab: TabName) {
+  tabscroll[activetab] = scrollel.scrollTop;
+  activetab = tab;
+  document.querySelectorAll<HTMLButtonElement>("[data-tab]").forEach((el) => {
+    el.setAttribute("aria-selected", String(el.dataset.tab === tab));
+  });
+  document.querySelectorAll<HTMLElement>("[data-tab-panel]").forEach((el) => {
+    el.hidden = el.dataset.tabPanel !== tab;
+  });
+  scrollel.scrollTop = tabscroll[tab];
+}
 
-/** 설정값을 폼 입력에 채운다. */
+function rendershapecards() {
+  shapecardsel.innerHTML = SHAPES.map(
+    ({ id, key }) =>
+      `<label class="option-card"><input type="radio" name="cursor_shape" value="${id}" /><span class="thumb">${rendershape({
+        cursor_shape: id,
+        fill_color: "#ffc800",
+        fill_opacity: 0.35,
+        stroke_color: "#ff9800",
+        stroke_width: 8,
+      })}</span><span>${t(key)}</span></label>`,
+  ).join("");
+  if (previewcursor) fillform(previewcursor);
+}
+
+function rendercharacterstrip() {
+  characterstripel.innerHTML = CHARACTERS.map(({ id, name }) => {
+    const label = charlabel(id, name);
+    return `<img src="${characterurl(id)}" alt="${label}" title="${label}" draggable="false" />`;
+  }).join("");
+}
+
+rendercharacterstrip();
+
 function fillform(settings: AppSettings) {
   for (const [key, value] of Object.entries(settings)) {
+    if (key === "ripple_buttons" && Array.isArray(value)) {
+      form.querySelectorAll<HTMLInputElement>('input[name="ripple_buttons"]').forEach((box) => {
+        box.checked = value.includes(box.value as RippleButton);
+      });
+      continue;
+    }
     const field = form.elements.namedItem(key) as HTMLInputElement | RadioNodeList | null;
     if (field) field.value = String(value);
   }
 }
 
-/** 폼 입력값을 설정값으로 읽는다. (숫자 항목은 숫자로 변환, 폼에 없는 항목은 현재값 유지) */
-function readform(): AppSettings {
+function readform(base: AppSettings): AppSettings {
   const data = new FormData(form);
-  const result: Record<string, string | number> = {};
-  for (const [key, value] of Object.entries(current)) {
+  const result: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(base)) {
+    if (key === "ripple_buttons") {
+      const checked = data.getAll("ripple_buttons").map(String) as RippleButton[];
+      result[key] = checked.length > 0 ? checked : ["left"];
+      continue;
+    }
     const raw = String(data.get(key) ?? value);
     result[key] = typeof value === "number" ? Number(raw) : raw;
   }
   return result as unknown as AppSettings;
 }
 
-/** 현재 표시 방식·클릭 효과 켜짐 여부에 해당하는 항목만 보이게 한다. */
 function updatevisibility() {
   form.querySelectorAll<HTMLElement>("[data-mode]").forEach((el) => {
-    el.hidden = !(el.dataset.mode ?? "").split(" ").includes(current.cursor_mode);
+    el.hidden = !(el.dataset.mode ?? "").split(" ").includes(previewcursor.cursor_mode);
   });
+  form.querySelectorAll<HTMLElement>("[data-emoji-style]").forEach((el) => {
+    el.hidden = el.dataset.emojiStyle !== previewcursor.emoji_style;
+  });
+  const cycleTimerRow = form.querySelector<HTMLElement>("[data-cycle-timer]");
+  if (cycleTimerRow) {
+    cycleTimerRow.hidden = previewcursor.character_cycle !== "timer";
+  }
   const rippleon = form.querySelector<HTMLElement>("[data-ripple-on]");
-  if (rippleon) rippleon.hidden = current.click_ripple !== "on";
+  if (rippleon) rippleon.hidden = previewcursor.click_ripple !== "on";
+
+  form.querySelectorAll<HTMLElement>("[data-ripple-btn]").forEach((el) => {
+    const btn = el.dataset.rippleBtn as RippleButton;
+    el.hidden = !previewcursor.ripple_buttons.includes(btn);
+  });
 }
 
-/** 미리보기, 파일 칩, 기준점 표시, 출력 단위, 항목 표시 여부를 갱신한다. */
+function stoppreviewcycle() {
+  window.clearInterval(previewcycletimer);
+  previewcycletimer = undefined;
+}
+
+function startpreviewcycle() {
+  stoppreviewcycle();
+  if (!previewcursor || previewcursor.cursor_mode !== "emoji" || previewcursor.emoji_style !== "cycle") {
+    return;
+  }
+  if (previewcursor.character_cycle === "timer") {
+    previewcycletimer = window.setInterval(() => {
+      previewcharindex = (previewcharindex + 1) % CHARACTERS.length;
+      if (previewcursor) {
+        void applycursor(previewel, previewcursor, CHARACTERS[previewcharindex].id);
+      }
+    }, previewcursor.character_interval_ms);
+  }
+}
+
+// Pro 컨트롤러와 펫 패널 초기화
+const proctrl = initpropanel({
+  onlanguagechanged: (info: LanguageInfo) => {
+    setresolvedlang(info.resolved);
+    applydomi18n(document);
+    refreshsavestate();
+    rendershapecards();
+    rendercharacterstrip();
+    if (previewcursor) render();
+    petctrl?.rerender();
+    proctrl?.rerender();
+  },
+  onentitlementchanged: (info) => {
+    if (info.is_pro) {
+      clearbanner("emoji");
+      clearbanner("image");
+      clearbanner("ripple");
+      clearbanner("preset");
+      clearbanner("pet");
+      if (savedcursor) {
+        previewcursor = savedcursor;
+        fillform(savedcursor);
+      }
+    }
+    if (previewcursor) render();
+    petctrl?.rerender();
+  },
+  onopenpro: () => switchtab("pro"),
+});
+
+const petctrl = initpetpanel({
+  ispro: () => proctrl.getentitlementinfo().is_pro,
+  cantrial: () => proctrl.getentitlementinfo().trial_started_at === 0,
+  onstarttrial: () => void proctrl.runstarttrial(),
+  onopenpro: () => switchtab("pro"),
+});
+
+function showprobanner(slot: "emoji" | "image" | "ripple" | "preset") {
+  notifypro(slot, {
+    canTrial: proctrl.getentitlementinfo().trial_started_at === 0,
+    onStartTrial: () => void proctrl.runstarttrial(),
+    onOpenPro: () => switchtab("pro"),
+  });
+}
+
 function render() {
+  if (!previewcursor) return;
   const seq = ++renderseq;
-  const showempty = current.cursor_mode === "image" && !current.image_file;
+  const ispro = proctrl.getentitlementinfo().is_pro;
+  const showempty = previewcursor.cursor_mode === "image" && !previewcursor.image_file;
 
   previewel.hidden = showempty;
   previewemptyel.hidden = !showempty;
   previewtagel.hidden = true;
   previewtagel.replaceChildren();
-  hotspotmarkel.hidden = current.cursor_mode === "shape" || showempty;
-  if ((current.cursor_mode !== "image" || !current.image_file) && hasmissingimagebanner) {
+  delete previewtagel.dataset.tone;
+
+  const iscycle = previewcursor.cursor_mode === "emoji" && previewcursor.emoji_style === "cycle";
+  hotspotmarkel.hidden = previewcursor.cursor_mode === "shape" || showempty;
+  if ((previewcursor.cursor_mode !== "image" || !previewcursor.image_file) && hasmissingimagebanner) {
     clearbanner("image");
     hasmissingimagebanner = false;
   }
+
+  if (!ispro) {
+    if (previewcursor.cursor_mode === "image") {
+      previewtagel.textContent = t("tag_preview_ring");
+      previewtagel.hidden = false;
+    } else if (iscycle) {
+      previewtagel.textContent = t("tag_preview_emoji");
+      previewtagel.hidden = false;
+    }
+  }
+
   if (!showempty) {
-    void applycursor(previewel, current, undefined, () => {
-      if (seq !== renderseq || current.cursor_mode !== "image") return;
+    void applycursor(previewel, previewcursor, CHARACTERS[previewcharindex].id, () => {
+      if (seq !== renderseq || previewcursor.cursor_mode !== "image") return;
       hasmissingimagebanner = true;
       hotspotmarkel.hidden = true;
-      previewtagel.replaceChildren(svgicon("warning"), document.createTextNode("기본 링으로 대체 중"));
+      previewtagel.dataset.tone = "warning";
+      previewtagel.replaceChildren(svgicon("warning"), document.createTextNode(t("tag_fallback_ring")));
       previewtagel.hidden = false;
-      notify(
-        "image",
-        "warning",
-        "저장된 커서 이미지를 찾을 수 없습니다.",
-        "흔들면 기본 링으로 표시합니다. 이미지를 다시 골라 주세요.",
-      );
+      notify("image", "warning", t("missing_cursor_title"), t("missing_cursor_desc"));
     });
   }
 
-  formatoutputs(form, current);
+  formatoutputs(form, previewcursor);
 
-  const trimmedemoji = current.emoji.trim();
+  const trimmedemoji = previewcursor.emoji.trim();
   form.querySelectorAll<HTMLButtonElement>("[data-emoji]").forEach((button) => {
     button.setAttribute("aria-pressed", String(button.dataset.emoji === trimmedemoji));
   });
-  emojinoteel.innerHTML = trimmedemoji
-    ? "최대 16자. 비워 두면 🐶로 표시합니다."
-    : "<b>비어 있어 🐶로 표시합니다.</b> 다른 곳을 누르면 칸에 🐶가 다시 채워집니다.";
+  emojinoteel.innerHTML = trimmedemoji ? t("emoji_note_default") : t("emoji_note_empty");
 
-  if (!current.image_file) {
+  if (!previewcursor.image_file) {
     renderfilechip(filechipel, {
-      filledlabel: "현재 커서 이미지",
-      emptylabel: "아직 고른 이미지가 없습니다",
+      filledlabel: t("chip_cursor_filled"),
+      emptylabel: t("chip_cursor_empty"),
       filename: "",
     });
   } else {
-    const filename = current.image_file;
+    const filename = previewcursor.image_file;
     void imageurl(filename).then((url) => {
       if (seq !== renderseq) return;
       renderfilechip(filechipel, {
-        filledlabel: "현재 커서 이미지",
-        emptylabel: "아직 고른 이미지가 없습니다",
+        filledlabel: t("chip_cursor_filled"),
+        emptylabel: t("chip_cursor_empty"),
         filename,
         url,
       });
@@ -155,31 +287,45 @@ function render() {
   }
 
   updatevisibility();
+  startpreviewcycle();
 }
 
-/** 커서 설정을 저장하고 저장 상태·오류 토스트(E9)를 갱신한다. */
+// 미리보기 상자 클릭 시 순환 모드일 때 다음 캐릭터 체험
+previewboxel.addEventListener("click", () => {
+  if (!previewcursor || previewcursor.cursor_mode !== "emoji" || previewcursor.emoji_style !== "cycle") return;
+  previewcharindex = (previewcharindex + 1) % CHARACTERS.length;
+  void applycursor(previewel, previewcursor, CHARACTERS[previewcharindex].id);
+});
+
 async function commitsettings(next: AppSettings, token: number, syncform: boolean): Promise<boolean> {
   try {
     const saved = await savesettings(next);
+    savedcursor = saved;
     if (token === latestsavetoken) {
-      current = saved;
       if (syncform) {
-        fillform(current);
+        previewcursor = saved;
+        fillform(saved);
         render();
       }
     }
     endsave(token);
     return true;
   } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error);
+    if (msg.startsWith("PRO_REQUIRED:")) {
+      endsave(token);
+      if (msg.includes("cycle")) showprobanner("emoji");
+      else if (msg.includes("image")) showprobanner("image");
+      else showprobanner("ripple");
+      return false;
+    }
     failsave(token, error);
     return false;
   }
 }
 
-/** 입력이 멈춘 뒤 저장 (슬라이더 드래그 중 과도한 저장 방지) */
-function schedulesave() {
+function schedulesave(next: AppSettings) {
   window.clearTimeout(savetimer);
-  const next = current;
   const token = beginsave();
   latestsavetoken = token;
   savetimer = window.setTimeout(() => {
@@ -188,7 +334,6 @@ function schedulesave() {
   }, 150);
 }
 
-/** 이미지 바이트를 커서 이미지로 저장하고 이미지 모드로 전환 (업로드·누끼 공통) */
 async function useimage(data: ArrayBuffer, ext: string): Promise<boolean> {
   const image_file = await savecursorimage(data, ext);
   hasmissingimagebanner = false;
@@ -197,37 +342,84 @@ async function useimage(data: ArrayBuffer, ext: string): Promise<boolean> {
   savetimer = undefined;
   const token = beginsave();
   latestsavetoken = token;
-  return commitsettings({ ...current, cursor_mode: "image", image_file }, token, true);
+  return commitsettings({ ...savedcursor, cursor_mode: "image", image_file }, token, true);
 }
 
 form.addEventListener("input", (event) => {
-  // 파일 선택은 change 이벤트에서 별도 처리
   if (event.target === imageinput || event.target === cutoutinput) return;
+  if (!previewcursor || !savedcursor) return;
   const target = event.target as HTMLInputElement;
-  // 단축키는 입력 도중 등록되지 않도록 입력을 마친 뒤(change) 저장하고, 고치기 시작하면 오류 테두리를 해제
   if (target.name === "spotlight_shortcut") {
     target.removeAttribute("aria-invalid");
     return;
   }
-  current = readform();
+  // V16: 클릭 물결 버튼 모두 해제 시 왼쪽 버튼 자동 유지
+  if (target.name === "ripple_buttons") {
+    const checked = form.querySelectorAll<HTMLInputElement>('input[name="ripple_buttons"]:checked');
+    if (checked.length === 0) {
+      const leftbox = form.querySelector<HTMLInputElement>('input[name="ripple_buttons"][value="left"]');
+      if (leftbox) leftbox.checked = true;
+    }
+  }
+
+  const next = readform(previewcursor);
+  previewcursor = next;
   render();
-  schedulesave();
+
+  const ispro = proctrl.getentitlementinfo().is_pro;
+  if (!ispro) {
+    if (target.name === "emoji_style" && next.emoji_style === "cycle") {
+      showprobanner("emoji");
+      return;
+    }
+    if (target.name === "cursor_mode" && next.cursor_mode === "image") {
+      showprobanner("image");
+      return;
+    }
+    if (
+      (target.name === "ripple_buttons" && target.value !== "left" && target.checked) ||
+      target.name === "ripple_right_color" ||
+      target.name === "ripple_middle_color"
+    ) {
+      showprobanner("ripple");
+      return;
+    }
+  }
+
+  // 비Pro 상태에서 미리보기 중인 Pro 필드가 있더라도 Free 필드만 안전 병합해 저장 (V19)
+  const tosave: AppSettings = ispro
+    ? next
+    : {
+        ...next,
+        cursor_mode: next.cursor_mode === "image" ? savedcursor.cursor_mode : next.cursor_mode,
+        emoji_style: next.emoji_style === "cycle" ? savedcursor.emoji_style : next.emoji_style,
+        ripple_buttons: savedcursor.ripple_buttons,
+        ripple_right_color: savedcursor.ripple_right_color,
+        ripple_middle_color: savedcursor.ripple_middle_color,
+      };
+  schedulesave(tosave);
 });
 
-// 단축키·이모지 입력을 칸에서 떠날 때(change) 확정 저장
 form.addEventListener("change", async (event) => {
+  if (!previewcursor || !savedcursor) return;
   const input = event.target as HTMLInputElement;
   if (input.name === "emoji") {
-    // 지우고 새로 치는 도중에는 끼어들지 않고, 칸을 떠날 때 비어 있으면 기본 이모지를 다시 채움 (V8, 2-6)
     if (!input.value.trim()) {
       input.value = DEFAULT_EMOJI;
-      current = readform();
+      previewcursor = readform(previewcursor);
       render();
       window.clearTimeout(savetimer);
       savetimer = undefined;
       const token = beginsave();
       latestsavetoken = token;
-      await commitsettings(current, token, false);
+      await commitsettings(
+        {
+          ...savedcursor,
+          emoji: previewcursor.emoji,
+        },
+        token,
+        false,
+      );
     }
     return;
   }
@@ -237,15 +429,15 @@ form.addEventListener("change", async (event) => {
   const wanted = input.value.trim();
   const token = beginsave();
   latestsavetoken = token;
-  const ok = await commitsettings(readform(), token, true);
+  const ok = await commitsettings({ ...savedcursor, spotlight_shortcut: wanted }, token, true);
   if (!ok) return;
-  if (wanted && wanted !== current.spotlight_shortcut) {
+  if (wanted && wanted !== savedcursor.spotlight_shortcut) {
     input.setAttribute("aria-invalid", "true");
     notify(
       "shortcut",
       "danger",
-      `"${wanted}" 단축키를 등록할 수 없습니다.`,
-      `이전 단축키(${current.spotlight_shortcut})를 계속 사용합니다. 형식이 맞지 않거나 다른 앱이 쓰는 키일 수 있습니다.`,
+      t("shortcut_err_title", { wanted }),
+      t("shortcut_err_desc", { prev: savedcursor.spotlight_shortcut }),
     );
   } else {
     input.removeAttribute("aria-invalid");
@@ -253,7 +445,6 @@ form.addEventListener("change", async (event) => {
   }
 });
 
-// 이모지 프리셋 클릭 시 입력값 교체
 form.querySelectorAll<HTMLButtonElement>("[data-emoji]").forEach((button) => {
   button.addEventListener("click", () => {
     const emojiinput = form.elements.namedItem("emoji") as HTMLInputElement;
@@ -262,13 +453,22 @@ form.querySelectorAll<HTMLButtonElement>("[data-emoji]").forEach((button) => {
   });
 });
 
-/** 이미지 파일을 읽어(필요 시 누끼) 커서 이미지로 사용 (파일 선택·드롭 공통) */
 async function usepicked(file: File, cutout: boolean) {
+  if (!proctrl.getentitlementinfo().is_pro) {
+    // 비이미지 모드(shape/emoji)에서 S4 드롭으로 진입한 경우에도 이미지 묶음과 E10 배너가 즉시 보이도록 미리보기 전환 (비저장)
+    if (previewcursor && previewcursor.cursor_mode !== "image") {
+      previewcursor = { ...previewcursor, cursor_mode: "image" };
+      fillform(previewcursor);
+      render();
+    }
+    showprobanner("image");
+    return;
+  }
   let picked;
   try {
-    picked = await readimagefile(file, cutout, "커서 이미지");
+    picked = await readimagefile(file, cutout, "cursor");
   } catch (error) {
-    notifyimageerror("image", "커서", error);
+    notifyimageerror("image", "cursor", error);
     return;
   }
   if (!picked) return;
@@ -276,67 +476,78 @@ async function usepicked(file: File, cutout: boolean) {
   try {
     const saved = await useimage(picked.data, picked.ext);
     if (saved) {
-      toast("success", cutout ? "누끼 이미지를 커서로 적용했습니다." : "이미지를 커서로 적용했습니다.");
+      toast("success", t(cutout ? "s1_cursor_cutout" : "s1_cursor_img"));
     }
   } catch (error) {
-    notifyimageerror("image", "커서", error);
+    const msg = error instanceof Error ? error.message : String(error);
+    if (msg.startsWith("PRO_REQUIRED:")) {
+      showprobanner("image");
+      return;
+    }
+    notifyimageerror("image", "cursor", error);
   }
 }
 
-/** 이미지 파일을 그대로 커서 이미지로 사용 */
-async function uploadimage(file: File) {
-  await usepicked(file, false);
-}
+const uploadimage = (file: File) => usepicked(file, false);
+const cutoutimage = (file: File) => usepicked(file, true);
 
-/** 누끼 편집 창을 열고, 적용하면 PNG로 커서 이미지 사용 */
-async function cutoutimage(file: File) {
-  await usepicked(file, true);
-}
+imagepickbtn.addEventListener("click", () => {
+  if (!proctrl.getentitlementinfo().is_pro) {
+    showprobanner("image");
+    return;
+  }
+  imageinput.click();
+});
+cutoutpickbtn.addEventListener("click", () => {
+  if (!proctrl.getentitlementinfo().is_pro) {
+    showprobanner("image");
+    return;
+  }
+  cutoutinput.click();
+});
 
-imagepickbtn.addEventListener("click", () => imageinput.click());
-cutoutpickbtn.addEventListener("click", () => cutoutinput.click());
-
-// 이미지 선택 시 앱 데이터 폴더에 저장하고 이미지 모드로 전환
 imageinput.addEventListener("change", async () => {
   const file = imageinput.files?.[0];
   if (file) await uploadimage(file);
   imageinput.value = "";
 });
 
-// 사진 선택 시 누끼 편집 창을 열고, 적용하면 PNG로 저장
 cutoutinput.addEventListener("change", async () => {
   const file = cutoutinput.files?.[0];
   if (file) await cutoutimage(file);
   cutoutinput.value = "";
 });
 
-// 펫 탭 초기화 (드롭존에서 현재 탭이 펫일 때 호출할 핸들러 수신)
-const pethandlers = initpetpanel();
-
-// 설정 창에 이미지를 끌어다 놓으면 현재 활성 탭(커서/펫)에 그대로 사용 / 누끼 따서 사용
-initdropzone({
-  gettab: () => activetab,
-  cursor: { use: uploadimage, cutout: cutoutimage },
-  pet: pethandlers,
+initpreset({
+  ispro: () => proctrl.getentitlementinfo().is_pro,
+  onprorequired: () => showprobanner("preset"),
+  onimported: (settings) => {
+    savedcursor = settings;
+    previewcursor = settings;
+    fillform(settings);
+    render();
+  },
 });
 
-/** 탭 버튼을 누르면 해당 탭 영역만 보이게 하고 탭별 스크롤 위치를 유지한다. */
+initdropzone({
+  gettab: () => (activetab === "ai" ? "pro" : activetab),
+  cursor: { use: uploadimage, cutout: cutoutimage },
+  pet: petctrl.drop,
+});
+
 document.querySelectorAll<HTMLButtonElement>("[data-tab]").forEach((tabbutton) => {
   tabbutton.addEventListener("click", () => {
-    const tab = (tabbutton.dataset.tab === "pet" ? "pet" : "cursor") as DropTab;
-    tabscroll[activetab] = scrollel.scrollTop;
-    activetab = tab;
-    document.querySelectorAll<HTMLButtonElement>("[data-tab]").forEach((el) => {
-      el.setAttribute("aria-selected", String(el === tabbutton));
-    });
-    document.querySelectorAll<HTMLElement>("[data-tab-panel]").forEach((el) => {
-      el.hidden = el.dataset.tabPanel !== tab;
-    });
-    scrollel.scrollTop = tabscroll[tab];
+    const raw = tabbutton.dataset.tab;
+    const tab: TabName =
+      raw === "pet" ? "pet" : raw === "ai" ? "ai" : raw === "pro" ? "pro" : "cursor";
+    switchtab(tab);
   });
 });
 
-// 첫 실행 안내 배너 닫기 (확인·X 또는 창 숨김 시 배너만 닫고 저장은 건드리지 않음, C9)
+document.querySelectorAll<HTMLElement>("[data-goto-pro]").forEach((el) => {
+  el.addEventListener("click", () => switchtab("pro"));
+});
+
 document.querySelectorAll("[data-close-firstrun]").forEach((btn) => {
   btn.addEventListener("click", () => {
     firstrunbannerel.hidden = true;
@@ -345,15 +556,23 @@ document.querySelectorAll("[data-close-firstrun]").forEach((btn) => {
 void listen("settings-hidden", () => {
   firstrunbannerel.hidden = true;
 });
+void listen<{ tab?: TabName }>("settings-switch-tab", (event) => {
+  const next = event.payload?.tab;
+  if (next === "cursor" || next === "pet" || next === "ai" || next === "pro") {
+    switchtab(next);
+  }
+});
 
+rendershapecards();
 initfeedback();
 
 void takefirstrunbanner().then((show) => {
   if (show) firstrunbannerel.hidden = false;
 });
 
-getsettings().then((settings) => {
-  current = settings;
+void getsettings().then((settings) => {
+  savedcursor = settings;
+  previewcursor = settings;
   fillform(settings);
   render();
 });

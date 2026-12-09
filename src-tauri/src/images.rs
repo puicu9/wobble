@@ -3,7 +3,9 @@ use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use tauri::ipc::{InvokeBody, Request};
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Manager, State};
+
+use crate::license::EntitlementState;
 
 const CURSOR_DIR: &str = "cursors";
 const IMAGE_EXTS: [&str; 5] = ["png", "webp", "gif", "jpg", "jpeg"];
@@ -15,14 +17,28 @@ const PET_PREFIX: &str = "pet";
 /// 커서 이미지 저장.
 /// 원본 바이트는 raw body로, 확장자는 x-file-ext 헤더로 받고 저장된 파일명을 반환한다.
 #[tauri::command]
-pub fn save_cursor_image(app: AppHandle, request: Request<'_>) -> Result<String, String> {
+pub fn save_cursor_image(
+    app: AppHandle,
+    entitlement: State<'_, EntitlementState>,
+    request: Request<'_>,
+) -> Result<String, String> {
+    if !entitlement.is_pro() {
+        return Err("PRO_REQUIRED:image".into());
+    }
     save_image(&app, &request, CURSOR_PREFIX)
 }
 
 /// 펫 이미지 저장.
 /// 원본 바이트는 raw body로, 확장자는 x-file-ext 헤더로 받고 저장된 파일명을 반환한다.
 #[tauri::command]
-pub fn save_pet_image(app: AppHandle, request: Request<'_>) -> Result<String, String> {
+pub fn save_pet_image(
+    app: AppHandle,
+    entitlement: State<'_, EntitlementState>,
+    request: Request<'_>,
+) -> Result<String, String> {
+    if !entitlement.is_pro() {
+        return Err("PRO_REQUIRED:image".into());
+    }
     save_image(&app, &request, PET_PREFIX)
 }
 

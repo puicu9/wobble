@@ -3,17 +3,28 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::{
     AppHandle, Emitter, Listener, Manager, Monitor, PhysicalPosition, PhysicalSize, WebviewWindow,
 };
 
 use crate::fullscreen;
+use crate::license::EntitlementState;
 use crate::mouse;
 use crate::settings::{self, SettingsState};
 use crate::shake::{ShakeConfig, ShakeDetector};
 
 const PET_LABEL: &str = "pet";
+const BUBBLE_LABEL: &str = "pet-bubble";
+/// 말풍선 창 논리 크기 (기본값 및 최소/최대 제한)
+const BUBBLE_LOGICAL_WIDTH: f64 = 400.0;
+const BUBBLE_LOGICAL_HEIGHT: f64 = 480.0;
+const BUBBLE_MIN_WIDTH: f64 = 320.0;
+const BUBBLE_MAX_WIDTH: f64 = 900.0;
+const BUBBLE_MIN_HEIGHT: f64 = 360.0;
+const BUBBLE_MAX_HEIGHT: f64 = 900.0;
+const BUBBLE_GAP_LOGICAL: f64 = 8.0;
+const BUBBLE_MARGIN_LOGICAL: f64 = 8.0;
 /// 놓아 둔 위치 저장 키 (다시 켜거나 재시작해도 같은 모니터에 나타나도록)
 const HOME_STORE_KEY: &str = "pet_home";
 /// 펫 이동 주기 (약 30fps, 걷는 동작 자체는 CSS 애니메이션이 담당)
@@ -63,6 +74,8 @@ const HIT_HEIGHT: f64 = 0.75;
 
 /// 펫 창이 다시 로드되어 현재 상태를 다시 보내야 하는지 여부
 static RESYNC: AtomicBool = AtomicBool::new(false);
+/// 말풍선 창 고정 여부 (true면 포커스를 잃어도 자동으로 숨기지 않음)
+static BUBBLE_PINNED: AtomicBool = AtomicBool::new(false);
 /// overlay.rs가 전달한 흔들기 위치 (물리 px, 펫 루프가 take()로 소비)
 static SHAKE_AT: Mutex<Option<PhysicalPosition<f64>>> = Mutex::new(None);
 /// 펫을 잡고 있는지 여부 (overlay.rs가 커서 흔들기 감지를 멈추는 데 사용)
@@ -70,6 +83,537 @@ static HELD: AtomicBool = AtomicBool::new(false);
 /// 펫 창에서 온 잡기·놓기 요청 (펫 루프가 swap으로 소비)
 static GRAB: AtomicBool = AtomicBool::new(false);
 static RELEASE: AtomicBool = AtomicBool::new(false);
+/// 외부(AI·포모도로·프론트엔드)에서 요청한 펫 표정 전환
+static MOOD_REQUEST: Mutex<Option<PetMood>> = Mutex::new(None);
+/// 고정된 말풍선 창 이동 시 펫이 따라갈 목표 좌표 (물리 px)
+static BUBBLE_FOLLOW: Mutex<Option<PhysicalPosition<f64>>> = Mutex::new(None);
+/// 말풍선 배치용 현재 펫 화면 좌표·크기 (물리 px)
+static PET_RECT: Mutex<Option<PetScreenRect>> = Mutex::new(None);
+/// 사용자가 조절한 말풍선 기본 논리 크기 (사이드 패널 제외)
+static BUBBLE_BASE_SIZE: Mutex<(f64, f64)> =
+    Mutex::new((BUBBLE_LOGICAL_WIDTH, BUBBLE_LOGICAL_HEIGHT));
+/// 노트 사이드 패널 상태: (열림 여부, 패널 논리 너비, 좌측 확장 여부)
+static BUBBLE_SIDE_PANEL: Mutex<(bool, f64, bool)> = Mutex::new((false, 0.0, false));
+/// 프로그래밍적 리사이즈/확장 중 WindowEvent::Moved의 펫 추격을 일시 억제하는 플래그
+static BUBBLE_SUPPRESS_FOLLOW: AtomicBool = AtomicBool::new(false);
+/// 고스트 모드 (true면 펫과 말풍선이 반투명 + 클릭 통과 상태가 됨)
+static GHOST_MODE: AtomicBool = AtomicBool::new(false);
+
+/// AI·포모도로 등에서 제어하는 펫 표정
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PetMood {
+    Idle,
+    Thinking,
+    Focus,
+    Stretch,
+    Cheer,
+}
+
+impl PetMood {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "idle" => Some(Self::Idle),
+            "thinking" => Some(Self::Thinking),
+            "focus" => Some(Self::Focus),
+            "stretch" => Some(Self::Stretch),
+            "cheer" => Some(Self::Cheer),
+            _ => None,
+        }
+    }
+}
+
+/// 펫 현재 화면 영역 및 모니터 작업 영역 (물리 px)
+#[derive(Clone, Copy)]
+struct PetScreenRect {
+    center_x: f64,
+    top_y: f64,
+    bottom_y: f64,
+    scale: f64,
+    work_x: i32,
+    work_y: i32,
+    work_w: i32,
+    work_h: i32,
+}
+
+/// 외부 모듈(ai.rs, pomodoro.rs)에서 펫 표정을 전환한다.
+pub fn apply_mood(mood: PetMood) {
+    *MOOD_REQUEST.lock().unwrap_or_else(|e| e.into_inner()) = Some(mood);
+}
+
+/// 펫 표정을 전환하는 Tauri 커맨드
+#[tauri::command]
+pub fn set_pet_mood(mood: String) -> Result<(), String> {
+    let parsed = PetMood::parse(&mood)
+        .ok_or_else(|| format!("지원하지 않는 펫 표정입니다: {mood}"))?;
+    apply_mood(parsed);
+    Ok(())
+}
+
+/// 펫 현재 화면 좌표 바로 위에 `pet-bubble` 창을 배치하고 표시한다.
+#[tauri::command]
+pub fn show_pet_bubble(app: AppHandle) -> Result<(), String> {
+    show_bubble_window(&app)
+}
+
+/// `pet-bubble` 창을 숨긴다.
+#[tauri::command]
+pub fn hide_pet_bubble(app: AppHandle) -> Result<(), String> {
+    if let Some(bubble) = app.get_webview_window(BUBBLE_LABEL) {
+        bubble.hide().map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// `pet-bubble` 창 표시 상태를 토글하고 최종 표시 여부를 반환한다.
+#[tauri::command]
+pub fn toggle_pet_bubble(app: AppHandle) -> Result<bool, String> {
+    let Some(bubble) = app.get_webview_window(BUBBLE_LABEL) else {
+        return Err("pet-bubble 창을 찾을 수 없습니다.".into());
+    };
+    if bubble.is_visible().unwrap_or(false) {
+        bubble.hide().map_err(|e| e.to_string())?;
+        Ok(false)
+    } else {
+        show_bubble_window(&app)?;
+        Ok(true)
+    }
+}
+
+/// 말풍선 창 고정 여부를 반환한다.
+pub fn is_bubble_pinned() -> bool {
+    BUBBLE_PINNED.load(Ordering::Relaxed)
+}
+
+/// 프로그래밍적 리사이즈/패널 확장 중 펫 추격 억제 여부를 반환한다.
+pub fn is_bubble_follow_suppressed() -> bool {
+    BUBBLE_SUPPRESS_FOLLOW.load(Ordering::Relaxed)
+}
+
+/// 고스트 모드 활성화 여부를 반환한다.
+#[tauri::command]
+pub fn get_ghost_mode() -> bool {
+    GHOST_MODE.load(Ordering::Relaxed)
+}
+
+/// 고스트 모드를 설정하고 `pet-bubble` 클릭 통과 및 전역 이벤트를 동기화한다.
+#[tauri::command]
+pub fn set_ghost_mode(app: AppHandle, enabled: bool) -> bool {
+    GHOST_MODE.store(enabled, Ordering::Relaxed);
+    if let Some(bubble) = app.get_webview_window(BUBBLE_LABEL) {
+        let _ = bubble.set_ignore_cursor_events(enabled);
+    }
+    let _ = app.emit("ghost-mode-changed", enabled);
+    enabled
+}
+
+/// 고스트 모드를 토글한다.
+#[tauri::command]
+pub fn toggle_ghost_mode(app: AppHandle) -> bool {
+    let next = !GHOST_MODE.load(Ordering::Relaxed);
+    set_ghost_mode(app, next)
+}
+
+/// 현재 펫 중심 좌표와 `pet-bubble` 창 중심의 차이를 계산해 꼬리 오프셋(논리 px)을 전달한다.
+pub fn emit_bubble_tail_offset(app: &AppHandle) {
+    let Some(rect) = *PET_RECT.lock().unwrap_or_else(|e| e.into_inner()) else {
+        return;
+    };
+    let Some(bubble) = app.get_webview_window(BUBBLE_LABEL) else {
+        return;
+    };
+    let (Ok(pos), Ok(size)) = (bubble.outer_position(), bubble.outer_size()) else {
+        return;
+    };
+    let scale = bubble
+        .current_monitor()
+        .ok()
+        .flatten()
+        .map(|m| m.scale_factor().max(1.0))
+        .unwrap_or_else(|| rect.scale.max(1.0));
+    let logical_w = (size.width as f64 / scale).max(120.0);
+    let max_offset = (logical_w / 2.0 - 26.0).max(0.0);
+    let bubble_center_x = pos.x as f64 + size.width as f64 / 2.0;
+    let offset = ((rect.center_x - bubble_center_x) / scale)
+        .round()
+        .clamp(-max_offset, max_offset);
+    let _ = app.emit_to(BUBBLE_LABEL, "pet-bubble-tail-offset", offset);
+}
+
+struct SuppressFollowGuard;
+
+impl SuppressFollowGuard {
+    fn enter() -> Self {
+        BUBBLE_SUPPRESS_FOLLOW.store(true, Ordering::Relaxed);
+        Self
+    }
+}
+
+impl Drop for SuppressFollowGuard {
+    fn drop(&mut self) {
+        BUBBLE_SUPPRESS_FOLLOW.store(false, Ordering::Relaxed);
+    }
+}
+
+/// 현재 펫(또는 말풍선 창)의 물리 화면 기준 중심 좌표를 반환한다. (모니터 판별용)
+pub fn current_pet_anchor_point(app: &AppHandle) -> Option<(i32, i32)> {
+    if let Some(rect) = *PET_RECT.lock().unwrap_or_else(|e| e.into_inner()) {
+        let cx = rect.center_x.round() as i32;
+        let cy = ((rect.top_y + rect.bottom_y) / 2.0).round() as i32;
+        return Some((cx, cy));
+    }
+    if let Some(bubble) = app.get_webview_window(BUBBLE_LABEL) {
+        if let (Ok(pos), Ok(size)) = (bubble.outer_position(), bubble.outer_size()) {
+            let cx = pos.x + (size.width as i32 / 2);
+            let cy = pos.y + (size.height as i32 / 2);
+            return Some((cx, cy));
+        }
+    }
+    None
+}
+
+/// 말풍선 창 고정 여부를 설정하는 Tauri 커맨드
+#[tauri::command]
+pub fn set_pet_bubble_pinned(pinned: bool) {
+    BUBBLE_PINNED.store(pinned, Ordering::Relaxed);
+}
+
+/// 현재 말풍선이 위치한 모니터의 작업 영역 및 배율을 반환한다.
+fn current_bubble_monitor_area(
+    app: &AppHandle,
+    bubble: &WebviewWindow,
+) -> Result<(i32, i32, i32, i32, f64), String> {
+    if let Ok(Some(mon)) = bubble.current_monitor() {
+        let area = mon.work_area();
+        return Ok((
+            area.position.x,
+            area.position.y,
+            area.size.width as i32,
+            area.size.height as i32,
+            mon.scale_factor().max(1.0),
+        ));
+    }
+    if let Some(rect) = *PET_RECT.lock().unwrap_or_else(|e| e.into_inner()) {
+        return Ok((
+            rect.work_x,
+            rect.work_y,
+            rect.work_w,
+            rect.work_h,
+            rect.scale.max(1.0),
+        ));
+    }
+    let fb = fallback_pet_rect(app)?;
+    Ok((fb.work_x, fb.work_y, fb.work_w, fb.work_h, fb.scale.max(1.0)))
+}
+
+/// 펫 위로 드롭된 파일 페이로드
+#[derive(Clone, Debug, Serialize)]
+pub struct DroppedPetPayload {
+    pub kind: String,
+    pub title: String,
+    pub text: Option<String>,
+    pub base64_png: Option<String>,
+}
+
+/// 펫 창 위로 드롭된 파일(이미지 또는 텍스트/코드)을 읽어 말풍선 전달용으로 변환한다.
+#[tauri::command]
+pub fn read_dropped_file_for_pet(path: String) -> Result<DroppedPetPayload, String> {
+    let p = std::path::Path::new(path.trim());
+    if !p.is_file() {
+        return Err("지원되는 파일이 아닙니다.".into());
+    }
+    let title = p
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "Dropped File".to_string());
+    let ext = p
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+
+    let meta = std::fs::metadata(p).map_err(|e| format!("파일 정보 조회 실패: {e}"))?;
+    if matches!(
+        ext.as_str(),
+        "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp"
+    ) {
+        if meta.len() > 10 * 1024 * 1024 {
+            return Err("이미지는 10MB 이하만 지원합니다.".into());
+        }
+        let bytes = std::fs::read(p).map_err(|e| format!("이미지 읽기 실패: {e}"))?;
+        let mime = match ext.as_str() {
+            "jpg" | "jpeg" => "image/jpeg",
+            "webp" => "image/webp",
+            "gif" => "image/gif",
+            "bmp" => "image/bmp",
+            _ => "image/png",
+        };
+        let b64 = format!("data:{mime};base64,{}", crate::preset::base64_encode(&bytes));
+        return Ok(DroppedPetPayload {
+            kind: "image".to_string(),
+            title,
+            text: None,
+            base64_png: Some(b64),
+        });
+    }
+
+    if meta.len() > 256 * 1024 {
+        return Err("텍스트 파일은 256KB 이하만 지원합니다.".into());
+    }
+    let bytes = std::fs::read(p).map_err(|e| format!("파일 읽기 실패: {e}"))?;
+    let mut text = String::from_utf8_lossy(&bytes).to_string();
+    if text.chars().count() > 6000 {
+        text = text.chars().take(6000).collect::<String>() + "\n…(이하 생략)";
+    }
+    Ok(DroppedPetPayload {
+        kind: "text".to_string(),
+        title,
+        text: Some(text),
+        base64_png: None,
+    })
+}
+
+/// 사용자가 말풍선 기본 크기(사이드 패널 제외)를 조절할 때 호출하는 Tauri 커맨드
+#[tauri::command]
+pub fn set_pet_bubble_size(
+    app: AppHandle,
+    width: f64,
+    height: f64,
+    anchor_right_bottom: Option<bool>,
+) -> Result<(f64, f64), String> {
+    let clamped_w = width.clamp(BUBBLE_MIN_WIDTH, BUBBLE_MAX_WIDTH).round();
+    let clamped_h = height.clamp(BUBBLE_MIN_HEIGHT, BUBBLE_MAX_HEIGHT).round();
+
+    *BUBBLE_BASE_SIZE.lock().unwrap_or_else(|e| e.into_inner()) = (clamped_w, clamped_h);
+
+    let Some(bubble) = app.get_webview_window(BUBBLE_LABEL) else {
+        return Ok((clamped_w, clamped_h));
+    };
+
+    let (work_x, work_y, work_w, work_h, scale) = current_bubble_monitor_area(&app, &bubble)?;
+    let (panel_open, panel_w, _) = *BUBBLE_SIDE_PANEL.lock().unwrap_or_else(|e| e.into_inner());
+    let margin = (BUBBLE_MARGIN_LOGICAL * scale).round() as i32;
+    let max_phys_w = (work_w - margin * 2).max(320);
+    let max_phys_h = (work_h - margin * 2).max(360);
+
+    let total_logical_w = if panel_open {
+        clamped_w + panel_w
+    } else {
+        clamped_w
+    };
+    let target_phys_w = ((total_logical_w * scale).round() as i32).min(max_phys_w);
+    let target_phys_h = ((clamped_h * scale).round() as i32).min(max_phys_h);
+
+    let old_pos = bubble.outer_position().ok();
+    let old_size = bubble.outer_size().ok();
+
+    let _guard = SuppressFollowGuard::enter();
+    bubble
+        .set_size(PhysicalSize::new(target_phys_w as u32, target_phys_h as u32))
+        .map_err(|e| e.to_string())?;
+
+    if let Some(pos) = old_pos {
+        let min_x = work_x + margin;
+        let max_x = (work_x + work_w - target_phys_w - margin).max(min_x);
+        let min_y = work_y + margin;
+        let max_y = (work_y + work_h - target_phys_h - margin).max(min_y);
+
+        let (desired_x, desired_y) = if anchor_right_bottom.unwrap_or(false) {
+            if let Some(sz) = old_size {
+                (
+                    pos.x + sz.width as i32 - target_phys_w,
+                    pos.y + sz.height as i32 - target_phys_h,
+                )
+            } else {
+                (pos.x, pos.y)
+            }
+        } else {
+            (pos.x, pos.y)
+        };
+
+        let nx = desired_x.clamp(min_x, max_x);
+        let ny = desired_y.clamp(min_y, max_y);
+        if nx != pos.x || ny != pos.y {
+            let _ = bubble.set_position(PhysicalPosition::new(nx, ny));
+        }
+    }
+
+    let final_base_w = if panel_open {
+        ((target_phys_w as f64 / scale) - panel_w).max(BUBBLE_MIN_WIDTH)
+    } else {
+        target_phys_w as f64 / scale
+    };
+    let final_base_h = target_phys_h as f64 / scale;
+    *BUBBLE_BASE_SIZE.lock().unwrap_or_else(|e| e.into_inner()) = (final_base_w, final_base_h);
+    emit_bubble_tail_offset(&app);
+    Ok((final_base_w, final_base_h))
+}
+
+/// 노트 미리보기 사이드 패널 열기/닫기에 맞춰 말풍선 창 너비를 스마트하게 확장·복원한다.
+#[tauri::command]
+pub fn set_pet_bubble_side_panel(
+    app: AppHandle,
+    open: bool,
+    panel_width: f64,
+) -> Result<String, String> {
+    let panel_w = panel_width.clamp(240.0, 480.0).round();
+    let Some(bubble) = app.get_webview_window(BUBBLE_LABEL) else {
+        return Err("pet-bubble 창을 찾을 수 없습니다.".into());
+    };
+
+    let (base_w, base_h) = *BUBBLE_BASE_SIZE.lock().unwrap_or_else(|e| e.into_inner());
+    let (prev_open, prev_panel_w, prev_left) =
+        *BUBBLE_SIDE_PANEL.lock().unwrap_or_else(|e| e.into_inner());
+    let (work_x, work_y, work_w, work_h, scale) = current_bubble_monitor_area(&app, &bubble)?;
+
+    let margin = (BUBBLE_MARGIN_LOGICAL * scale).round() as i32;
+    let max_phys_w = (work_w - margin * 2).max(320);
+    let max_phys_h = (work_h - margin * 2).max(360);
+    let base_phys_w = ((base_w * scale).round() as i32).min(max_phys_w);
+    let panel_phys_w = (panel_w * scale).round() as i32;
+    let target_phys_h = ((base_h * scale).round() as i32).min(max_phys_h);
+
+    let pos = bubble
+        .outer_position()
+        .unwrap_or(PhysicalPosition::new(work_x + margin, work_y + margin));
+
+    let _guard = SuppressFollowGuard::enter();
+
+    if open {
+        let total_phys_w = (base_phys_w + panel_phys_w).min(max_phys_w);
+        let right_edge = work_x + work_w - margin;
+        let fits_right = pos.x + total_phys_w <= right_edge;
+
+        let (side, new_x) = if prev_open {
+            // 이미 열려 있는 상태면 기존 방향 유지
+            if prev_left {
+                ("left", pos.x.clamp(work_x + margin, (right_edge - total_phys_w).max(work_x + margin)))
+            } else {
+                ("right", pos.x.clamp(work_x + margin, (right_edge - total_phys_w).max(work_x + margin)))
+            }
+        } else if fits_right {
+            ("right", pos.x)
+        } else {
+            // 우측 공간이 부족하면 창을 왼쪽으로 밀고 패널을 좌측에 배치해 본체 위치를 최대한 유지
+            let shifted_x = (pos.x - (total_phys_w - base_phys_w))
+                .clamp(work_x + margin, (right_edge - total_phys_w).max(work_x + margin));
+            ("left", shifted_x)
+        };
+
+        let min_y = work_y + margin;
+        let max_y = (work_y + work_h - target_phys_h - margin).max(min_y);
+        let new_y = pos.y.clamp(min_y, max_y);
+
+        *BUBBLE_SIDE_PANEL.lock().unwrap_or_else(|e| e.into_inner()) =
+            (true, panel_w, side == "left");
+
+        if side == "left" && new_x != pos.x {
+            let _ = bubble.set_position(PhysicalPosition::new(new_x, new_y));
+        }
+        bubble
+            .set_size(PhysicalSize::new(total_phys_w as u32, target_phys_h as u32))
+            .map_err(|e| e.to_string())?;
+        if side == "right" && new_y != pos.y {
+            let _ = bubble.set_position(PhysicalPosition::new(new_x, new_y));
+        }
+        emit_bubble_tail_offset(&app);
+        Ok(side.to_string())
+    } else {
+        *BUBBLE_SIDE_PANEL.lock().unwrap_or_else(|e| e.into_inner()) = (false, 0.0, false);
+        let restore_x = if prev_open && prev_left {
+            let prev_panel_phys = (prev_panel_w * scale).round() as i32;
+            let right_edge = work_x + work_w - margin;
+            (pos.x + prev_panel_phys).clamp(work_x + margin, (right_edge - base_phys_w).max(work_x + margin))
+        } else {
+            let right_edge = work_x + work_w - margin;
+            pos.x.clamp(work_x + margin, (right_edge - base_phys_w).max(work_x + margin))
+        };
+
+        bubble
+            .set_size(PhysicalSize::new(base_phys_w as u32, target_phys_h as u32))
+            .map_err(|e| e.to_string())?;
+        if restore_x != pos.x {
+            let _ = bubble.set_position(PhysicalPosition::new(restore_x, pos.y));
+        }
+        emit_bubble_tail_offset(&app);
+        Ok("closed".to_string())
+    }
+}
+
+/// `pet-bubble` 창을 펫 머리 위(공간 부족 시 아래)에 클램핑해 띄운다.
+pub fn show_bubble_window(app: &AppHandle) -> Result<(), String> {
+    let Some(bubble) = app.get_webview_window(BUBBLE_LABEL) else {
+        return Err("pet-bubble 창을 찾을 수 없습니다.".into());
+    };
+
+    let rect = *PET_RECT.lock().unwrap_or_else(|e| e.into_inner());
+    let rect = match rect {
+        Some(r) => r,
+        None => fallback_pet_rect(app)?,
+    };
+
+    let _guard = SuppressFollowGuard::enter();
+    let (base_w, base_h) = *BUBBLE_BASE_SIZE.lock().unwrap_or_else(|e| e.into_inner());
+    let (panel_open, panel_w, _) = *BUBBLE_SIDE_PANEL.lock().unwrap_or_else(|e| e.into_inner());
+    let scale = rect.scale.max(1.0);
+    let margin = (BUBBLE_MARGIN_LOGICAL * scale).round();
+    let max_phys_w = (rect.work_w as f64 - margin * 2.0).max(320.0);
+    let max_phys_h = (rect.work_h as f64 - margin * 2.0).max(360.0);
+    let total_w = if panel_open { base_w + panel_w } else { base_w };
+    let bubble_w = (total_w * scale).round().min(max_phys_w);
+    let bubble_h = (base_h * scale).round().min(max_phys_h);
+
+    let _ = bubble.set_size(PhysicalSize::new(bubble_w as u32, bubble_h as u32));
+    let (pos_x, pos_y) = compute_bubble_position(&rect, bubble_w, bubble_h);
+    let _ = bubble.set_position(PhysicalPosition::new(pos_x, pos_y));
+    bubble.show().map_err(|e| e.to_string())?;
+    let _ = bubble.set_focus();
+    emit_bubble_tail_offset(app);
+    Ok(())
+}
+
+fn fallback_pet_rect(app: &AppHandle) -> Result<PetScreenRect, String> {
+    let monitor = app
+        .primary_monitor()
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "주 모니터 정보를 가져올 수 없습니다.".to_string())?;
+    let scale = monitor.scale_factor();
+    let area = monitor.work_area();
+    let pet_h = (96.0 * scale * HEIGHT_RATIO).round();
+    Ok(PetScreenRect {
+        center_x: area.position.x as f64 + area.size.width as f64 / 2.0,
+        top_y: area.position.y as f64 + area.size.height as f64 - pet_h,
+        bottom_y: area.position.y as f64 + area.size.height as f64,
+        scale,
+        work_x: area.position.x,
+        work_y: area.position.y,
+        work_w: area.size.width as i32,
+        work_h: area.size.height as i32,
+    })
+}
+
+/// 모니터 작업 영역 안에서 말풍선이 잘리지 않도록 좌표를 계산한다.
+fn compute_bubble_position(rect: &PetScreenRect, bubble_w: f64, bubble_h: f64) -> (i32, i32) {
+    let scale = rect.scale.max(1.0);
+    let gap = (BUBBLE_GAP_LOGICAL * scale).round();
+    let margin = (BUBBLE_MARGIN_LOGICAL * scale).round();
+
+    let min_x = rect.work_x as f64 + margin;
+    let max_x = (rect.work_x as f64 + rect.work_w as f64 - bubble_w - margin).max(min_x);
+    let x = (rect.center_x - bubble_w / 2.0).round().clamp(min_x, max_x);
+
+    let min_y = rect.work_y as f64 + margin;
+    let max_y = (rect.work_y as f64 + rect.work_h as f64 - bubble_h - margin).max(min_y);
+    let above_y = (rect.top_y - bubble_h - gap).round();
+    let y = if above_y >= min_y {
+        above_y.clamp(min_y, max_y)
+    } else {
+        // 위쪽 공간이 부족하면 펫 아래쪽으로 플립
+        (rect.bottom_y + gap).round().clamp(min_y, max_y)
+    };
+
+    (x as i32, y as i32)
+}
 
 /// 흔들기 감지 시 커서 위치를 전달한다. (overlay.rs에서 호출)
 pub fn notify_shake(cursor: PhysicalPosition<f64>) {
@@ -79,6 +623,11 @@ pub fn notify_shake(cursor: PhysicalPosition<f64>) {
 /// 펫을 잡고 있으면 true
 pub fn is_held() -> bool {
     HELD.load(Ordering::Relaxed)
+}
+
+/// 고정된 말풍선 창이 이동한 위치로 펫이 따라가 앉도록 요청한다.
+pub fn follow_bubble_to(x: f64, y: f64) {
+    *BUBBLE_FOLLOW.lock().unwrap_or_else(|e| e.into_inner()) = Some(PhysicalPosition::new(x, y));
 }
 
 /// 펫 행동 상태
@@ -97,6 +646,10 @@ enum Action {
     Run {
         target_x: f64,
     },
+    /// 고정된 말풍선 창 아래로 달려간 뒤 앉아서 대기
+    FollowBubble {
+        target_x: f64,
+    },
     Cheer {
         until: Instant,
     },
@@ -111,6 +664,12 @@ enum Action {
     Land {
         until: Instant,
     },
+    /// AI 응답 대기 중
+    Thinking,
+    /// 포모도로 집중 중
+    Focus,
+    /// 포모도로 휴식 스트레칭
+    Stretch,
 }
 
 /// 펫 창에 보내는 표시 상태 (상태 이름과 바라보는 방향)
@@ -227,6 +786,14 @@ impl Pet {
                 }
                 true
             }
+            Action::FollowBubble { target_x } => {
+                if self.step_toward(target_x, speed * RUN_MULTIPLIER * dt) {
+                    self.action = Action::Sit {
+                        until: now + Duration::from_secs(30),
+                    };
+                }
+                true
+            }
             Action::Cheer { until } => {
                 if now >= until {
                     self.action = self.idle(now);
@@ -254,6 +821,7 @@ impl Pet {
                 }
                 false
             }
+            Action::Thinking | Action::Focus | Action::Stretch => false,
         }
     }
 
@@ -303,7 +871,7 @@ impl Pet {
                 Action::Walk { .. } => "walk",
                 Action::Sit { .. } => "sit",
                 Action::Sleep => "sleep",
-                Action::Run { .. } => {
+                Action::Run { .. } | Action::FollowBubble { .. } => {
                     if dashing {
                         "dash"
                     } else {
@@ -321,6 +889,9 @@ impl Pet {
                 }
                 Action::Fall { .. } => "fall",
                 Action::Land { .. } => "land",
+                Action::Thinking => "thinking",
+                Action::Focus => "focus",
+                Action::Stretch => "stretch",
             },
             facing: self.facing,
         }
@@ -465,12 +1036,14 @@ fn run_loop(app: AppHandle, window: WebviewWindow) {
         let now = Instant::now();
         let dt = now.duration_since(last_tick).as_secs_f64().min(MAX_DT);
         last_tick = now;
-        // 펫이 꺼져 있을 때 들어온 흔들기·잡기·놓기 요청은 버린다 (주기 시작 시 항상 소비)
+        // 펫이 꺼져 있을 때 들어온 흔들기·잡기·놓기·말풍선 추적 요청은 버린다 (주기 시작 시 항상 소비)
         let shake = SHAKE_AT.lock().unwrap().take();
+        let bubble_follow = BUBBLE_FOLLOW.lock().unwrap_or_else(|e| e.into_inner()).take();
         let grab = GRAB.swap(false, Ordering::Relaxed);
         let release = RELEASE.swap(false, Ordering::Relaxed);
 
-        let settings = app.state::<SettingsState>().pet_settings();
+        let is_pro = app.state::<EntitlementState>().is_pro();
+        let settings = app.state::<SettingsState>().effective_pet_settings(is_pro);
         // 전체 화면 앱 실행 중이면 펫을 숨김 (펫이 켜져 있을 때만 1초마다 확인)
         if settings.pet_enabled && settings.pet_hide_fullscreen {
             if fullscreen_checked
@@ -490,6 +1063,7 @@ fn run_loop(app: AppHandle, window: WebviewWindow) {
             if pet.take().is_some() {
                 let _ = window.hide();
                 last_view = None;
+                *PET_RECT.lock().unwrap_or_else(|e| e.into_inner()) = None;
             }
             // 잡기 상태·클릭 통과·이동 계획 초기화 (머물던 모니터는 유지)
             HELD.store(false, Ordering::Relaxed);
@@ -522,12 +1096,28 @@ fn run_loop(app: AppHandle, window: WebviewWindow) {
         let appeared = pet.is_none();
         let current = pet.get_or_insert_with(|| Pet::new(now, &bounds));
 
-        // 잡기 요청: 어떤 상태든 잡힘으로 전환
+        // 잡기 요청: 어떤 상태든 잡힘으로 전환 (드래그 중 말풍선은 일시 숨김)
         if grab && !matches!(current.action, Action::Held { .. }) {
             current.action = Action::Held { last_shake: None };
             HELD.store(true, Ordering::Relaxed);
             shaker.reset();
             trip = None;
+            let _ = hide_pet_bubble(app.clone());
+        }
+
+        // 외부 표정 전환 요청 반영 (잡혀 있거나 낙하 중에는 무시)
+        if let Some(mood) = MOOD_REQUEST.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            if !current.is_airborne() {
+                current.action = match mood {
+                    PetMood::Idle => current.idle(now),
+                    PetMood::Thinking => Action::Thinking,
+                    PetMood::Focus => Action::Focus,
+                    PetMood::Stretch => Action::Stretch,
+                    PetMood::Cheer => Action::Cheer {
+                        until: now + CHEER_DURATION,
+                    },
+                };
+            }
         }
 
         let mut jumped = false;
@@ -593,6 +1183,27 @@ fn run_loop(app: AppHandle, window: WebviewWindow) {
                 trip = Some(point);
             }
         }
+        if let Some(point) = bubble_follow.filter(|_| !current.is_airborne()) {
+            let target = app
+                .monitor_from_point(point.x, point.y)
+                .ok()
+                .flatten()
+                .filter(|t| t.position() != monitor.position());
+            if let Some(target) = target {
+                let (t_bounds, _, _) = monitor_bounds(&target, settings.pet_size);
+                current.x = point.x.clamp(t_bounds.min_x, t_bounds.max_x);
+                current.y = t_bounds.floor_y;
+                current.action = Action::Sit {
+                    until: now + Duration::from_secs(30),
+                };
+                home_point = Some(point);
+                save_home(&app, point);
+                continue;
+            }
+            current.action = Action::FollowBubble {
+                target_x: point.x.clamp(bounds.min_x, bounds.max_x),
+            };
+        }
         // 잠들어 있을 때 커서가 가까이 오면 깨움
         let cursor_near = matches!(current.action, Action::Sleep)
             && cursor.is_some_and(|cursor| {
@@ -621,13 +1232,25 @@ fn run_loop(app: AppHandle, window: WebviewWindow) {
             let pos_y = (current.y - height).round() as i32;
             let _ = window.set_position(PhysicalPosition::new(pos_x, pos_y));
         }
+        // 말풍선 자동 배치용 현재 펫 화면 좌표 갱신
+        let area = monitor.work_area();
+        *PET_RECT.lock().unwrap_or_else(|e| e.into_inner()) = Some(PetScreenRect {
+            center_x: current.x,
+            top_y: current.y - height,
+            bottom_y: current.y,
+            scale,
+            work_x: area.position.x,
+            work_y: area.position.y,
+            work_w: area.size.width as i32,
+            work_h: area.size.height as i32,
+        });
         if appeared {
             let _ = window.show();
         }
 
-        // 펫 몸통 위이거나 잡고 있을 때만 클릭을 받고, 그 외에는 클릭 통과 (바뀔 때만 OS 호출)
-        let want_interactive =
-            is_held() || cursor.is_some_and(|cursor| current.hit(cursor, width, height));
+        // 고스트 모드면 항상 클릭 통과, 아니면 펫 몸통 위이거나 잡고 있을 때만 클릭 수신
+        let want_interactive = !GHOST_MODE.load(Ordering::Relaxed)
+            && (is_held() || cursor.is_some_and(|cursor| current.hit(cursor, width, height)));
         if want_interactive != interactive {
             let _ = window.set_ignore_cursor_events(!want_interactive);
             interactive = want_interactive;
@@ -639,5 +1262,52 @@ fn run_loop(app: AppHandle, window: WebviewWindow) {
             let _ = app.emit_to(PET_LABEL, "pet-state", view);
             last_view = Some(view);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compute_bubble_position_places_above_and_flips_or_clamps_within_work_area() {
+        // 일반 위치: 펫 머리 위(top_y - bubble_h - gap)에 중앙 정렬
+        let normal = PetScreenRect {
+            center_x: 960.0,
+            top_y: 900.0,
+            bottom_y: 1000.0,
+            scale: 1.0,
+            work_x: 0,
+            work_y: 0,
+            work_w: 1920,
+            work_h: 1040,
+        };
+        assert_eq!(compute_bubble_position(&normal, 400.0, 480.0), (760, 412));
+
+        // 상단 공간 부족 시 펫 아래쪽으로 플립 (bottom_y + gap)
+        let near_top = PetScreenRect {
+            center_x: 960.0,
+            top_y: 120.0,
+            bottom_y: 220.0,
+            scale: 1.0,
+            work_x: 0,
+            work_y: 0,
+            work_w: 1920,
+            work_h: 1040,
+        };
+        assert_eq!(compute_bubble_position(&near_top, 400.0, 480.0), (760, 228));
+
+        // 우측 가장자리 클램핑: max_x = 1920 - 400 - 8 = 1512
+        let near_right = PetScreenRect {
+            center_x: 1880.0,
+            top_y: 900.0,
+            bottom_y: 1000.0,
+            scale: 1.0,
+            work_x: 0,
+            work_y: 0,
+            work_w: 1920,
+            work_h: 1040,
+        };
+        assert_eq!(compute_bubble_position(&near_right, 400.0, 480.0), (1512, 412));
     }
 }

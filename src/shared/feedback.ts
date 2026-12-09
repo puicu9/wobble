@@ -1,3 +1,5 @@
+import { t } from "./i18n";
+
 export type BannerTone = "info" | "success" | "warning" | "danger";
 export type SaveState = "idle" | "saving" | "saved";
 export type SvgIconName =
@@ -12,10 +14,15 @@ export type SvgIconName =
   | "undo"
   | "redo";
 
+export interface BannerAction {
+  label: string;
+  primary?: boolean;
+  onClick: () => void;
+}
+
 const SVG_NS = "http://www.w3.org/2000/svg";
 const TOAST_DURATION_MS = 3000;
 const SAVED_RESET_MS = 1500;
-const SAVE_ERROR_TITLE = "설정을 저장하지 못했습니다. 잠시 뒤 다시 바꿔 보세요.";
 
 const ICON_DEFS: Record<SvgIconName, { viewBox: string; paths: string }> = {
   check: { viewBox: "0 0 16 16", paths: '<path d="M3 8.5l3.2 3L13 4.5"/>' },
@@ -48,6 +55,7 @@ const TONE_ICON: Record<BannerTone, SvgIconName> = {
 
 let savetoken = 0;
 let resettimer: number | undefined;
+let lastsavestate: SaveState = "idle";
 
 /** 공용 선형 SVG 아이콘 요소를 생성한다. */
 export function svgicon(name: SvgIconName): SVGSVGElement {
@@ -69,7 +77,13 @@ function resolveslot(slot: string | HTMLElement): HTMLElement | null {
  * 지정한 묶음/대화상자 배너 자리에 알림 배너를 표시한다.
  * 제목·설명 문자열은 textContent로 삽입해 입력값에 특수문자가 있어도 안전하게 렌더링한다.
  */
-export function notify(slot: string | HTMLElement, tone: BannerTone, title: string, text?: string): void {
+export function notify(
+  slot: string | HTMLElement,
+  tone: BannerTone,
+  title: string,
+  text?: string,
+  actions?: BannerAction[],
+): void {
   const host = resolveslot(slot);
   if (!host) return;
 
@@ -92,10 +106,24 @@ export function notify(slot: string | HTMLElement, tone: BannerTone, title: stri
     body.append(textel);
   }
 
+  if (actions && actions.length > 0) {
+    const row = document.createElement("div");
+    row.className = "banner-actions";
+    for (const action of actions) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      if (action.primary) btn.className = "primary";
+      btn.textContent = action.label;
+      btn.addEventListener("click", action.onClick);
+      row.append(btn);
+    }
+    body.append(row);
+  }
+
   const closebtn = document.createElement("button");
   closebtn.type = "button";
   closebtn.className = "banner-close";
-  closebtn.setAttribute("aria-label", "닫기");
+  closebtn.setAttribute("aria-label", t("btn_close"));
   closebtn.append(svgicon("close"));
   closebtn.addEventListener("click", () => {
     host.replaceChildren();
@@ -105,29 +133,42 @@ export function notify(slot: string | HTMLElement, tone: BannerTone, title: stri
   host.replaceChildren(banner);
 }
 
+/** Pro 전용 기능 전환 안내 배너(E10)를 표시한다. */
+export function notifypro(
+  slot: string | HTMLElement,
+  opts: { canTrial: boolean; onStartTrial: () => void; onOpenPro: () => void },
+): void {
+  const actions: BannerAction[] = [];
+  if (opts.canTrial) {
+    actions.push({ label: t("e10_action_trial"), primary: true, onClick: opts.onStartTrial });
+  }
+  actions.push({ label: t("e10_action_pro"), primary: !opts.canTrial, onClick: opts.onOpenPro });
+  notify(slot, "info", t("e10_title"), t("e10_desc"), actions);
+}
+
 /** 지정한 배너 자리의 배너를 제거한다. */
 export function clearbanner(slot: string | HTMLElement): void {
   resolveslot(slot)?.replaceChildren();
 }
 
 /** 이미지 업로드·누끼 오류(E1~E3)를 해당 묶음 배너 문구로 표시한다. */
-export function notifyimageerror(slot: string, target: "커서" | "펫", error: unknown): void {
+export function notifyimageerror(slot: string, target: "cursor" | "pet", error: unknown): void {
   const message = error instanceof Error ? error.message : String(error);
-  const keep = `기존 ${target} 이미지를 그대로 씁니다.`;
-  if (message === "이미지는 10MB 이하여야 합니다.") {
-    notify(slot, "danger", message, `${keep} 더 작은 파일을 골라 주세요.`);
+  const keep = t(target === "cursor" ? "err_keep_cursor" : "err_keep_pet");
+  if (message === "이미지는 10MB 이하여야 합니다." || message === t("err_size")) {
+    notify(slot, "danger", t("err_size"), `${keep} ${t("err_smaller")}`);
     return;
   }
-  if (message === "PNG, WebP, GIF, JPG 이미지만 사용할 수 있습니다.") {
-    notify(slot, "danger", message, keep);
+  if (message === "PNG, WebP, GIF, JPG 이미지만 사용할 수 있습니다." || message === t("err_ext")) {
+    notify(slot, "danger", t("err_ext"), keep);
     return;
   }
-  if (message === "이미지 파일이 손상되었거나 형식이 맞지 않습니다.") {
-    notify(slot, "danger", message, keep);
+  if (message === "이미지 파일이 손상되었거나 형식이 맞지 않습니다." || message === t("err_corrupt")) {
+    notify(slot, "danger", t("err_corrupt"), keep);
     return;
   }
   console.error(`${target} 이미지 처리 실패:`, error);
-  notify(slot, "danger", "이미지를 불러오지 못했습니다.", keep);
+  notify(slot, "danger", t("err_img_load"), keep);
 }
 
 /**
@@ -203,7 +244,7 @@ export function toast(tone: "success" | "danger", text: string): void {
     const closebtn = document.createElement("button");
     closebtn.type = "button";
     closebtn.className = "banner-close";
-    closebtn.setAttribute("aria-label", "닫기");
+    closebtn.setAttribute("aria-label", t("btn_close"));
     closebtn.append(svgicon("close"));
     closebtn.addEventListener("click", () => el.remove());
     el.append(closebtn);
@@ -216,21 +257,27 @@ export function toast(tone: "success" | "danger", text: string): void {
 
 /** 탭 줄 오른쪽 저장 표시 상태를 갱신한다. */
 function rendersavestate(state: SaveState): void {
+  lastsavestate = state;
   const el = document.getElementById("save-state");
   if (!el) return;
 
   el.dataset.state = state;
   const label = document.createElement("span");
   if (state === "saving") {
-    label.textContent = "저장 중…";
+    label.textContent = t("save_saving");
     el.replaceChildren(svgicon("sync"), label);
   } else if (state === "saved") {
-    label.textContent = "저장됨";
+    label.textContent = t("save_saved");
     el.replaceChildren(svgicon("check"), label);
   } else {
-    label.textContent = "변경 사항은 바로 저장됩니다";
+    label.textContent = t("save_idle");
     el.replaceChildren(svgicon("check"), label);
   }
+}
+
+/** 언어 변경 시 현재 저장 표시 문구를 다시 그린다. */
+export function refreshsavestate(): void {
+  rendersavestate(lastsavestate);
 }
 
 /** 저장 표시 초기 상태를 설정한다. */
@@ -266,5 +313,5 @@ export function failsave(token: number, error: unknown): void {
     resettimer = undefined;
     rendersavestate("idle");
   }
-  toast("danger", SAVE_ERROR_TITLE);
+  toast("danger", t("save_error"));
 }

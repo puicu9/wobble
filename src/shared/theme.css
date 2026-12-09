@@ -114,6 +114,10 @@
   line-height: var(--lh-normal);
 }
 
+:root[lang="en"] {
+  --field-label-w: 136px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   :root {
     --duration-fast: 0ms;

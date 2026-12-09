@@ -1,6 +1,7 @@
 use tauri::image::Image;
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter, Manager, State};
 
+use crate::license::EntitlementState;
 use crate::{settings, tray};
 
 const STORE_KEY: &str = "app_icon";
@@ -10,12 +11,12 @@ pub const TRAY_ID: &str = "main";
 /// 기본 아이콘 (빌드 시 exe·바로가기 아이콘과 같은 N2-a)
 pub const DEFAULT_ICON: &str = "n2a";
 
-/// 선택 가능한 아이콘 (키, 트레이 메뉴 이름)
-pub const ICONS: [(&str, &str); 4] = [
-    ("n2", "뒤돌아보는 누룽이"),
-    ("n2a", "헤헤 누룽이"),
-    ("n2b", "붕붕 꼬리"),
-    ("n2c", "옷 입은 누룽이"),
+/// 선택 가능한 아이콘 (키, 한국어 이름, 영어 이름)
+pub const ICONS: [(&str, &str, &str); 4] = [
+    ("n2", "뒤돌아보는 누룽이", "Peek Nurungi"),
+    ("n2a", "헤헤 누룽이", "Happy Nurungi"),
+    ("n2b", "붕붕 꼬리", "Wagging Tail"),
+    ("n2c", "옷 입은 누룽이", "Cozy Nurungi"),
 ];
 
 // 트레이 PNG: Windows 트레이는 32px, macOS 메뉴바는 64px
@@ -38,22 +39,55 @@ macro_rules! app_png {
     };
 }
 
-/// v0.1에서는 앱 아이콘 변경을 숨기므로 항상 기본 아이콘(n2a, 헤헤 누룽이)을 반환한다.
-pub fn load(_app: &AppHandle) -> String {
-    DEFAULT_ICON.into()
+/// 저장된 아이콘 키 원본을 불러온다. (Pro 해제·만료 시에도 저장값은 보존)
+pub fn load_stored(app: &AppHandle) -> String {
+    let icon_key = settings::read_store::<String>(app, STORE_KEY);
+    if is_valid(&icon_key) {
+        icon_key
+    } else {
+        DEFAULT_ICON.into()
+    }
 }
 
-/// 현재 아이콘 조회
+/// 엔타이틀먼트에 따라 실제로 표시할 아이콘 키를 반환한다. (비Pro 시 n2a 폴백, V19)
+pub fn effective_icon(app: &AppHandle, is_pro: bool) -> String {
+    if is_pro {
+        load_stored(app)
+    } else {
+        DEFAULT_ICON.into()
+    }
+}
+
+/// 현재 저장된 아이콘 키 조회 (S10 미리보기·선택 카드용)
 #[tauri::command]
 pub fn get_app_icon(app: AppHandle) -> String {
-    load(&app)
+    load_stored(&app)
 }
 
-/// 아이콘 변경 (설정 창에서 호출)
+/// 아이콘 변경 (Pro 전용, 설정 창에서 호출)
 #[tauri::command(rename_all = "snake_case")]
-pub fn set_app_icon(app: AppHandle, icon_key: String) -> Result<String, String> {
+pub fn set_app_icon(
+    app: AppHandle,
+    entitlement: State<'_, EntitlementState>,
+    icon_key: String,
+) -> Result<String, String> {
+    if !entitlement.is_pro() {
+        return Err("PRO_REQUIRED:app_icon".into());
+    }
     select(&app, &icon_key)?;
     Ok(icon_key)
+}
+
+/// 엔타이틀먼트 변동 시 트레이·설정 창 아이콘을 즉시 동기화한다.
+pub fn sync_icon(app: &AppHandle, is_pro: bool) {
+    let icon_key = effective_icon(app, is_pro);
+    if let Some(tray) = app.tray_by_id(TRAY_ID) {
+        if let Ok(image) = tray_image(&icon_key) {
+            let _ = tray.set_icon(Some(image));
+        }
+    }
+    apply_window(app, &icon_key);
+    tray::check_icon(app, &icon_key);
 }
 
 /// 아이콘을 바꿔 저장하고 트레이·설정 창·트레이 메뉴 체크에 즉시 반영한다. (트레이 메뉴·설정 창 공통)
@@ -103,5 +137,5 @@ pub fn apply_window(app: &AppHandle, icon_key: &str) {
 
 /// 선택 가능한 아이콘 키인지 검사한다.
 fn is_valid(icon_key: &str) -> bool {
-    ICONS.iter().any(|(key, _)| *key == icon_key)
+    ICONS.iter().any(|(key, _, _)| *key == icon_key)
 }

@@ -17,6 +17,8 @@
   background: none;
   color: var(--muted);
   font-weight: var(--fw-semibold);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .tabs [role="tab"]:hover {
@@ -92,6 +94,20 @@ legend {
   grid-template-columns: var(--field-label-w) minmax(0, 1fr) var(--field-value-w);
   align-items: center;
   gap: var(--space-2);
+  min-width: 0;
+}
+
+.field:has(> .segmented) {
+  grid-template-columns: var(--field-label-w) minmax(0, 1fr);
+  align-items: start;
+}
+
+.field:has(> .segmented) > :first-child {
+  padding-top: 6px;
+}
+
+.field:has(> .segmented) > span:empty {
+  display: none;
 }
 
 .field output {
@@ -148,7 +164,9 @@ input[type="checkbox"] {
 }
 
 button,
-input[type="text"] {
+input[type="text"],
+input[type="password"],
+input[type="url"] {
   font: inherit;
   color: inherit;
   padding: 5px 12px;
@@ -161,12 +179,16 @@ input[type="text"] {
     box-shadow var(--duration-fast);
 }
 
-input[type="text"] {
+input[type="text"],
+input[type="password"],
+input[type="url"] {
   background: var(--panel);
   min-width: 0;
 }
 
-input[type="text"].mono {
+input[type="text"].mono,
+input[type="password"].mono,
+input[type="url"].mono {
   font-family: var(--font-mono);
   font-size: var(--fs-sm);
 }
@@ -242,7 +264,11 @@ button:disabled {
 /* 분절 버튼 */
 .segmented {
   display: inline-flex;
+  flex-wrap: wrap;
   align-self: flex-start;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
   gap: 2px;
   padding: 3px;
   border-radius: var(--radius-md);
@@ -256,6 +282,7 @@ button:disabled {
   border-radius: var(--radius-sm);
   color: var(--muted);
   cursor: pointer;
+  white-space: nowrap;
   transition:
     background-color var(--duration-fast),
     color var(--duration-fast);

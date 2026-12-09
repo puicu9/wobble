@@ -1,4 +1,10 @@
-import { buildkindpalette, renderanimalparts, type PetPalette } from "./animals";
+import {
+  buildkindpalette,
+  renderaccessory,
+  renderanimalparts,
+  type PetAccessory,
+  type PetPalette,
+} from "./animals";
 import { imageurl } from "./cursor";
 import type { PetKind, PetSettings } from "./settings";
 
@@ -101,6 +107,8 @@ function body(kind: PetKind, p: PetPalette): string {
   return (
     `<path d="${torso}" fill="${p.fur}" />` +
     belly +
+    `<path d="M29 66.5 Q42 61.5 55 63.5" fill="none" stroke="${p.furhighlight}" stroke-width="2.4" stroke-linecap="round" opacity="0.42" />` +
+    `<path d="M31 87.5 Q47 91 61 84.5" fill="none" stroke="${p.furshade}" stroke-width="3.2" stroke-linecap="round" opacity="0.45" />` +
     `<path d="M35 63 Q49 68 61 64" fill="none" stroke="${p.furshade}" stroke-width="4" stroke-linecap="round" opacity="0.6" />` +
     `<path d="${torso}" fill="none" stroke="${p.ink}" stroke-width="${p.sw}" stroke-linejoin="round" />` +
     chesttuft
@@ -111,13 +119,16 @@ function body(kind: PetKind, p: PetPalette): string {
  * 펫 전신 SVG를 만든다. (3/4 반측면 몸통 + 모찌 머리, 오른쪽을 바라봄)
  * viewBox 바닥(y=100) 부근이 바닥선에 닿는다. 다리는 대각선 짝(a/b)으로 묶어 걷기 애니메이션에 사용한다.
  */
-export function renderpet(kind: PetKind, color: string): string {
+export function renderpet(kind: PetKind, color: string, accessory: PetAccessory = "none"): string {
   const p = buildkindpalette(kind, color);
   const isfox = kind === "fox";
   const nearfill = kind === "panda" ? p.furdeep : p.fur; // 판다 앞다리는 먹색
+  const headacc = accessory !== "muffler" ? renderaccessory(kind, accessory, p) : "";
+  const neckacc = accessory === "muffler" ? renderaccessory(kind, "muffler", p) : "";
 
   return (
     `<svg viewBox="0 0 100 100" overflow="visible">` +
+    `<ellipse class="pet-shadow" cx="46" cy="96" rx="24" ry="4.2" />` +
     `<g class="pet-figure">` +
     `<g class="pet-tail">${tail(kind, p)}</g>` +
     // 뒤쪽(먼 쪽) 다리: 앞다리 b / 뒷다리 a
@@ -127,18 +138,21 @@ export function renderpet(kind: PetKind, color: string): string {
     // 앞쪽(가까운 쪽) 다리: 앞다리 a / 뒷다리 b
     `<g class="pet-leg pet-leg-a">${nearleg(48, p, isfox, nearfill)}</g>` +
     `<g class="pet-leg pet-leg-b">${nearleg(27, p, isfox, nearfill)}</g>` +
-    `<g class="pet-head">${renderanimalparts(kind, color, p)}</g>` +
+    `<g class="pet-head">${renderanimalparts(kind, color, p)}${headacc}</g>` +
+    neckacc +
     `</g></svg>` +
     ZZZ
   );
 }
 
 /** 펫 설정으로 마크업을 만든다. (내 이미지는 업로드 파일, 파일이 없으면 기본 고양이) */
-export async function renderpetsettings(pet: PetSettings): Promise<string> {
+export async function renderpetsettings(pet: PetSettings, accessory?: PetAccessory): Promise<string> {
   if (pet.pet_kind === "image" && pet.pet_image_file) {
     return `<img class="pet-image" src="${await imageurl(pet.pet_image_file)}" alt="" draggable="false" />${ZZZ}`;
   }
-  return renderpet(pet.pet_kind === "image" ? "cat" : pet.pet_kind, pet.pet_color);
+  const resolved =
+    accessory ?? (pet as PetSettings & { pet_accessory?: PetAccessory }).pet_accessory ?? "none";
+  return renderpet(pet.pet_kind === "image" ? "cat" : pet.pet_kind, pet.pet_color, resolved);
 }
 
 const applyseq = new WeakMap<HTMLElement, number>();
@@ -151,13 +165,16 @@ export async function applypetmarkup(
   el: HTMLElement,
   pet: PetSettings,
   onimageerror?: () => void,
+  accessory?: PetAccessory,
 ): Promise<void> {
   const seq = (applyseq.get(el) ?? 0) + 1;
   applyseq.set(el, seq);
 
-  const markup = await renderpetsettings(pet);
+  const markup = await renderpetsettings(pet, accessory);
   if (applyseq.get(el) !== seq) return;
 
+  const resolved =
+    accessory ?? (pet as PetSettings & { pet_accessory?: PetAccessory }).pet_accessory ?? "none";
   el.innerHTML = markup;
   if (pet.pet_kind === "image" && pet.pet_image_file) {
     const img = el.querySelector<HTMLImageElement>("img.pet-image");
@@ -165,7 +182,7 @@ export async function applypetmarkup(
       "error",
       () => {
         if (applyseq.get(el) !== seq) return;
-        el.innerHTML = renderpet("cat", pet.pet_color);
+        el.innerHTML = renderpet("cat", pet.pet_color, resolved);
         onimageerror?.();
       },
       { once: true },
