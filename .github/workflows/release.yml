@@ -38,7 +38,7 @@ jobs:
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # 코드 서명은 인증서를 마련한 뒤 .docs/release.md 안내대로 시크릿 등록 후 주석 해제
+          # 코드 서명은 인증서를 마련한 뒤 릴리스 문서(저장소 밖) 안내대로 시크릿 등록 후 주석 해제
           # APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           # APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           # APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}

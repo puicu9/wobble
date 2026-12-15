@@ -29,7 +29,7 @@ const TRIAL_STARTED_KEY: &str = "trial_started_at";
 const TRIAL_LAST_SEEN_KEY: &str = "trial_last_seen_at";
 
 /// Wobble 상용 Ed25519 검증 공개키 (32바이트).
-/// 개인키는 절대 앱 바이너리나 저장소에 포함하지 않으며 `.docs/commercial/polar-keygen-worker.js` 비밀 변수에만 보관한다.
+/// 개인키는 절대 앱 바이너리나 저장소에 포함하지 않으며, 저장소 밖에서 관리하는 키 발급 Worker(`polar-keygen-worker.js`)의 비밀 변수에만 보관한다.
 /// 상용 배포 전 소유자가 생성한 키쌍의 공개키 바이트로 교체한다.
 pub const PROD_PUBLIC_KEY: [u8; 32] = [
     0xd7, 0x5a, 0x98, 0x01, 0x82, 0xb1, 0x0a, 0xb7, 0xd5, 0x4b, 0xfe, 0xd3, 0xc9, 0x64, 0x07, 0x3a,

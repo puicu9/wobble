@@ -37,7 +37,7 @@ import {
   type UsageStats,
 } from "../shared/settings";
 
-/** Polar.sh 상용 결제 체크아웃 URL (출시 전 실제 상품 URL로 교체, .docs/commercial/README.md 참고) */
+/** Polar.sh 상용 결제 체크아웃 URL (출시 전 실제 상품 URL로 교체, 저장소 밖 상용 배포 문서 참고) */
 const BUY_PRO_URL = "https://polar.sh";
 
 const APP_ICONS: { id: AppIcon; key: I18nKey; url: string }[] = [
