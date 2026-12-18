@@ -16,6 +16,7 @@
             <div class="bubble-brand" data-tauri-drag-region>
               <span class="bubble-dot" aria-hidden="true" data-tauri-drag-region></span>
               <span id="bubble-title" class="bubble-title" data-tauri-drag-region>Wobble AI</span>
+              <span id="local-only-pill" class="local-only-pill" hidden></span>
               <button
                 type="button"
                 id="btn-model-switcher"
@@ -115,6 +116,26 @@
               </button>
             </div>
           </nav>
+
+          <!-- V16 비침습 앱 인식 컨텍스트 추천 띠 (오픈 시 1회 조회) -->
+          <div id="app-context-bar" class="app-context-bar" role="status" aria-live="polite" hidden>
+            <span id="app-context-chip" class="app-context-chip"></span>
+            <span id="app-context-role" class="app-context-role"></span>
+            <div id="app-context-skills" class="app-context-skills"></div>
+            <button type="button" id="btn-app-context-close" class="banner-mini-close" aria-label="Close">×</button>
+          </div>
+
+          <!-- V17 활성 세션 허용 미니 칩 행 -->
+          <div id="mcp-session-chips" class="mcp-session-chips" hidden></div>
+
+          <!-- V18 예약/단축키 워크플로우 보안 보류 배너 -->
+          <div id="wf-trigger-hold-banner" class="wf-trigger-hold-banner" role="alert" hidden>
+            <span id="wf-hold-msg"></span>
+            <div class="wf-hold-actions">
+              <button type="button" id="btn-wf-hold-continue" class="wf-resume-btn"></button>
+              <button type="button" id="btn-wf-hold-dismiss" class="banner-mini-close">×</button>
+            </div>
+          </div>
 
           <!-- V2 다중 대화 세션 드롭다운 팝오버 -->
           <div id="session-menu-popover" class="bubble-popover session-popover" role="dialog" hidden>
@@ -232,6 +253,24 @@
 
           <!-- 응답 영역 -->
           <section class="bubble-response" id="bubble-response" aria-live="polite">
+            <!-- V15 F47 백그라운드 지식 색인 미니 상태 바 -->
+            <div id="bg-index-bar" class="bg-index-bar" role="status" aria-live="polite" hidden>
+              <span class="mini-spinner" aria-hidden="true"></span>
+              <span id="bg-index-label" class="bg-index-label mono"></span>
+              <div class="bg-index-track"><div id="bg-index-fill" class="bg-index-fill"></div></div>
+              <button type="button" id="btn-bg-index-settings" class="bg-index-link"></button>
+            </div>
+
+            <!-- V15 E30 로컬 전용 원격 차단 배너 -->
+            <div id="local-only-block-banner" class="local-block-banner" role="alert" hidden>
+              <p id="local-block-msg" class="local-block-msg"></p>
+              <div class="local-block-actions">
+                <button type="button" id="btn-local-switch-ollama" class="office-warn-cta"></button>
+                <button type="button" id="btn-local-open-settings" class="office-warn-close"></button>
+                <button type="button" id="btn-local-block-close" class="banner-mini-close">×</button>
+              </div>
+            </div>
+
             <!-- E10 비파괴 Pro 전환 배너 -->
             <div id="bubble-pro-banner" class="bubble-pro-banner" role="status" hidden>
               <div class="bubble-pro-head">
@@ -245,8 +284,8 @@
               </div>
             </div>
 
-            <!-- V12 /wf 다단계 AX 워크플로우 진행 스테퍼 바 -->
-            <div id="wf-progress-bar" class="wf-progress-bar" role="status" aria-live="polite" hidden>
+            <!-- V12 / V18 /wf 다단계 AX 워크플로우 진행 스테퍼 바 (최대 5단계) -->
+            <div id="wf-progress-bar" class="wf-progress-bar" role="status" aria-live="polite" data-max-steps="5" hidden>
               <div class="wf-progress-head">
                 <strong id="wf-progress-title" class="wf-progress-title"></strong>
                 <span id="wf-progress-counter" class="wf-progress-counter mono"></span>
@@ -254,7 +293,36 @@
               </div>
               <ol id="wf-stepper" class="wf-stepper"></ol>
               <div class="wf-bar-track"><div id="wf-bar-fill" class="wf-bar-fill"></div></div>
+              <div id="wf-var-chips" class="wf-var-chips" hidden></div>
+              <div id="wf-resume-bar" class="wf-resume-bar" hidden>
+                <span id="wf-resume-error" class="wf-resume-error"></span>
+                <button type="button" id="btn-wf-resume" class="wf-resume-btn"></button>
+              </div>
             </div>
+
+            <!-- V16 스캔 PDF OS 내장 로컬 OCR HIL 확인 카드 (안전 포커스) -->
+            <div
+              id="ocr-hil-card"
+              class="ocr-hil-card"
+              role="region"
+              aria-labelledby="ocr-hil-heading"
+              tabindex="-1"
+              hidden
+            >
+              <div class="ocr-hil-head">
+                <strong id="ocr-hil-heading" class="ocr-hil-heading"></strong>
+                <span class="ocr-local-tag"></span>
+              </div>
+              <p id="ocr-hil-desc" class="ocr-hil-desc"></p>
+              <div class="ocr-hil-actions">
+                <button type="button" id="btn-ocr-approve" class="mcp-approve-btn"></button>
+                <button type="button" id="btn-ocr-capture-fallback" class="office-warn-cta"></button>
+                <button type="button" id="btn-ocr-cancel" class="office-warn-close"></button>
+              </div>
+            </div>
+
+            <!-- V16 E31 로컬 OCR 언어팩 오류 배너 -->
+            <div id="ocr-error-banner" class="office-warn-banner" role="alert" hidden></div>
 
             <!-- V9 E25 오피스 추출 실패 / 스캔 PDF 경고 배너 -->
             <div id="office-warn-banner" class="office-warn-banner" role="alert" hidden>
@@ -268,8 +336,40 @@
 
             <p class="bubble-placeholder" id="bubble-placeholder"></p>
 
+            <!-- V15 Pro 히스토리 로컬 압축 배지 -->
+            <div id="history-compact-pill" class="msg-compact-pill" hidden></div>
+
             <!-- 다턴 대화 스레드 -->
             <div id="chat-thread" class="chat-thread" hidden></div>
+
+            <!-- V15 첫 토큰 이후 중단 시 [다른 모델로 이어서] 복구 바 -->
+            <div id="stream-resume-bar" class="stream-resume-bar" hidden>
+              <span id="stream-resume-hint" class="stream-resume-hint"></span>
+              <button type="button" id="btn-continue-other-model" class="stream-continue-btn"></button>
+            </div>
+
+            <!-- V17 MCP 2.0 병렬 묶음 승인 카드 (안전 포커스) -->
+            <div
+              id="mcp-batch-approval-card"
+              class="mcp-batch-card"
+              role="region"
+              aria-labelledby="mcp-batch-heading"
+              tabindex="-1"
+              hidden
+            >
+              <div class="mcp-hil-head">
+                <strong id="mcp-batch-heading" class="mcp-hil-heading"></strong>
+                <span id="mcp-batch-mode" class="mcp-batch-mode"></span>
+                <span id="mcp-batch-round" class="mcp-hil-round mono"></span>
+              </div>
+              <div id="mcp-injection-warn" class="mcp-injection-warn" role="alert" hidden></div>
+              <ul id="mcp-batch-list" class="mcp-batch-list"></ul>
+              <div class="mcp-hil-actions">
+                <button type="button" id="btn-mcp-batch-approve" class="mcp-approve-btn"></button>
+                <button type="button" id="btn-mcp-batch-reject" class="mcp-reject-btn"></button>
+              </div>
+              <p class="mcp-hil-esc-hint"></p>
+            </div>
 
             <!-- V10 HIL 로컬 MCP 툴 실행 인라인 승인 카드 (안전 포커스: 카드 컨테이너 tabindex="-1") -->
             <div
@@ -349,6 +449,15 @@
               <button type="button" id="btn-voice-stop" class="voice-stop-btn"></button>
               <button type="button" id="btn-voice-cancel" class="voice-cancel-btn"></button>
             </div>
+          </div>
+
+          <!-- V16 멀티 이미지(최대 4장) 썸네일 비교 그리드 (/compare) -->
+          <div id="multi-image-tray" class="multi-image-tray" hidden>
+            <div class="multi-image-head">
+              <span id="multi-image-count" class="mono">0/4</span>
+              <button type="button" id="btn-compare-run" class="compare-run-btn"></button>
+            </div>
+            <div id="multi-image-grid" class="multi-image-grid"></div>
           </div>
 
           <!-- V1 첨부 칩 바 -->

@@ -62,7 +62,29 @@ pub(crate) fn validate_audio(bytes_len: usize, duration_secs: f32, is_pro: bool)
     Ok(())
 }
 
+/// R5: URL 기반 STT 프로바이더의 실효 base URL (프론트 `isSttConfigured`·설정 패널과 동일 기준)
+/// - `local_whisper`: 비어 있으면 기본값 `http://127.0.0.1:8000/v1` (구현계약서 기본값, E28 아님)
+/// - `custom_endpoint`: 비어 있으면 None → E28:STT_NOT_CONFIGURED
+/// - 그 외(`active_openai` 등): URL을 쓰지 않으므로 None
+pub(crate) fn effective_stt_base_url(voice: &StoredVoiceSettings) -> Option<String> {
+    let url = voice.stt_base_url.trim();
+    match voice.stt_provider.as_str() {
+        "local_whisper" if url.is_empty() => Some(DEFAULT_LOCAL_WHISPER_URL.to_string()),
+        "local_whisper" => Some(url.trim_end_matches('/').to_string()),
+        "custom_endpoint" if !url.is_empty() => Some(url.to_string()),
+        _ => None,
+    }
+}
+
 /// 프로바이더별 전사 URL과 Bearer 키를 결정한다. (URL 위반 E21, 미설정 E28)
+/// v0.7 F48: STT 전송 대상이 원격인지 판정한다. (`127.0.0.1`/`localhost` 엔드포인트만 로컬)
+pub(crate) fn stt_is_remote(ai: &AiSettings) -> bool {
+    match resolve_stt_endpoint(ai) {
+        Ok((url, _)) => !crate::settings::is_loopback_url(&url),
+        Err(_) => ai.voice.stt_provider != "local_whisper",
+    }
+}
+
 pub(crate) fn resolve_stt_endpoint(ai: &AiSettings) -> Result<(String, Option<String>), String> {
     let voice: &StoredVoiceSettings = &ai.voice;
     match voice.stt_provider.as_str() {
@@ -74,11 +96,7 @@ pub(crate) fn resolve_stt_endpoint(ai: &AiSettings) -> Result<(String, Option<St
             Ok((OPENAI_TRANSCRIPTIONS_URL.to_string(), Some(key)))
         }
         "local_whisper" => {
-            let base = if voice.stt_base_url.trim().is_empty() {
-                DEFAULT_LOCAL_WHISPER_URL.to_string()
-            } else {
-                voice.stt_base_url.trim().trim_end_matches('/').to_string()
-            };
+            let base = effective_stt_base_url(voice).ok_or_else(|| "E28:STT_NOT_CONFIGURED".to_string())?;
             settings::validate_compat_base_url(&base)?;
             let url = if base.ends_with("/audio/transcriptions") {
                 base
@@ -91,10 +109,7 @@ pub(crate) fn resolve_stt_endpoint(ai: &AiSettings) -> Result<(String, Option<St
             Ok((url, key))
         }
         "custom_endpoint" => {
-            let url = voice.stt_base_url.trim().to_string();
-            if url.is_empty() {
-                return Err("E28:STT_NOT_CONFIGURED".into());
-            }
+            let url = effective_stt_base_url(voice).ok_or_else(|| "E28:STT_NOT_CONFIGURED".to_string())?;
             settings::validate_compat_base_url(&url)?;
             let key = Some(voice.stt_api_key.trim().to_string()).filter(|k| !k.is_empty());
             Ok((url, key))
@@ -187,6 +202,8 @@ fn transcribe_impl(
     if b64.len() / 4 * 3 > MAX_AUDIO_BYTES + 3 {
         return Err("E28:STT_AUDIO_TOO_LARGE".into());
     }
+    // v0.7 F48: local_only면 원격 STT(active_openai·비-loopback custom/local) 즉시 차단 (E30)
+    crate::settings::enforce_privacy_mode(ai, stt_is_remote(ai))?;
     let audio = crate::preset::base64_decode(b64)
         .ok_or_else(|| "E28:STT_REQUEST_FAILED: 오디오 Base64 디코딩 실패".to_string())?;
     validate_audio(audio.len(), duration_secs, is_pro)?;
@@ -291,6 +308,52 @@ mod tests {
         assert_eq!(resolve_stt_endpoint(&ai).unwrap_err(), "E28:STT_NOT_CONFIGURED");
         // 전사 비활성 시 E28
         assert_eq!(transcribe_impl(&AiSettings::default(), true, "", "audio/wav", 1.0).unwrap_err(), "E28:STT_NOT_CONFIGURED");
+    }
+
+    #[test]
+    fn local_only_blocks_remote_stt_e30() {
+        let mut ai = AiSettings::default();
+        ai.routing.privacy_mode = "local_only".into();
+        ai.voice.stt_provider = "active_openai".into();
+        assert!(stt_is_remote(&ai));
+        assert_eq!(crate::settings::enforce_privacy_mode(&ai, stt_is_remote(&ai)).unwrap_err(), "E30:LOCAL_ONLY_BLOCKED");
+        ai.voice.stt_provider = "local_whisper".into();
+        ai.voice.stt_base_url = String::new();
+        assert!(!stt_is_remote(&ai));
+        ai.voice.stt_provider = "custom_endpoint".into();
+        ai.voice.stt_base_url = "https://stt.example.com/v1/audio/transcriptions".into();
+        assert!(stt_is_remote(&ai));
+    }
+
+    #[test]
+    fn local_whisper_empty_url_uses_default_not_e28_r5() {
+        let mut voice = StoredVoiceSettings::default();
+        // local_whisper: 빈 URL(공백 포함) → 기본값, 끝 '/' 제거
+        voice.stt_provider = "local_whisper".into();
+        voice.stt_base_url = "   ".into();
+        assert_eq!(effective_stt_base_url(&voice).as_deref(), Some(DEFAULT_LOCAL_WHISPER_URL));
+        voice.stt_base_url = "http://localhost:9000/v1/".into();
+        assert_eq!(effective_stt_base_url(&voice).as_deref(), Some("http://localhost:9000/v1"));
+        // custom_endpoint: 빈 URL → None (E28)
+        voice.stt_provider = "custom_endpoint".into();
+        voice.stt_base_url = String::new();
+        assert_eq!(effective_stt_base_url(&voice), None);
+        voice.stt_base_url = " https://stt.example.com/v1 ".into();
+        assert_eq!(effective_stt_base_url(&voice).as_deref(), Some("https://stt.example.com/v1"));
+        // active_openai는 URL 미사용
+        voice.stt_provider = "active_openai".into();
+        assert_eq!(effective_stt_base_url(&voice), None);
+
+        // 전사 엔드포인트도 같은 기준: local_whisper + 빈 URL → 기본 엔드포인트 (E28 아님)
+        let mut ai = AiSettings::default();
+        ai.voice.stt_provider = "local_whisper".into();
+        ai.voice.stt_base_url = String::new();
+        assert_eq!(
+            resolve_stt_endpoint(&ai).unwrap(),
+            ("http://127.0.0.1:8000/v1/audio/transcriptions".into(), None)
+        );
+        ai.voice.stt_provider = "custom_endpoint".into();
+        assert_eq!(resolve_stt_endpoint(&ai).unwrap_err(), "E28:STT_NOT_CONFIGURED");
     }
 
     #[test]

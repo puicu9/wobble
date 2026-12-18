@@ -152,6 +152,8 @@ fn run_loop(app: AppHandle) {
     let mut wellness_elapsed_secs: u64 = 0;
     let mut last_interval_min: u32 = 0;
     let mut last_briefing_date = String::new();
+    // v0.7 F51: 워크플로우 예약 트리거 하루 1회 발동 기록 (workflow_id → 날짜)
+    let mut workflow_fired: std::collections::HashMap<String, String> = std::collections::HashMap::new();
 
     loop {
         thread::sleep(Duration::from_secs(1));
@@ -226,6 +228,20 @@ fn run_loop(app: AppHandle) {
             last_interval_min = 0;
         }
 
+        // v0.7 F51: 예약 트리거 워크플로우 (Pro, HH:MM 도달 시 하루 1회 `workflow-trigger` — 실행은 프론트 러너가 HIL·보류 알림 처리)
+        if is_pro {
+            let local_ts = crate::ai::format_local_timestamp();
+            if let Some((date_part, time_part)) = local_ts.split_once(' ') {
+                if time_part.len() >= 5 && !fullscreen::is_active() && !pet::get_ghost_mode() {
+                    let due = due_scheduled_workflows(&settings_state.ai_settings(), &time_part[..5], date_part, &workflow_fired);
+                    for id in due {
+                        workflow_fired.insert(id.clone(), date_part.to_string());
+                        crate::emit_workflow_trigger(&app, &id, "schedule");
+                    }
+                }
+            }
+        }
+
         // 자동 스케줄 AX 브리핑 알림 (지정된 HH:MM 도달 시 하루 1회 알림)
         let briefing_time = settings_state.ai_settings().daily_briefing_time;
         if is_pro && !briefing_time.is_empty() {
@@ -249,6 +265,31 @@ fn run_loop(app: AppHandle) {
             }
         }
     }
+}
+
+/// v0.7 F51: 지금(`hhmm`) 발동해야 할 예약 워크플로우 ID 목록 (오늘 이미 발동한 것 제외)
+/// `schedule_time`이 비어 있으면 `daily_briefing_time`을 공유한다.
+pub(crate) fn due_scheduled_workflows(
+    ai: &crate::settings::AiSettings,
+    hhmm: &str,
+    date: &str,
+    fired: &std::collections::HashMap<String, String>,
+) -> Vec<String> {
+    ai.ax_workflows
+        .iter()
+        .filter(|w| w.schedule_enabled)
+        .filter(|w| {
+            let t = w
+                .schedule_time
+                .as_deref()
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .unwrap_or(ai.daily_briefing_time.as_str());
+            !t.is_empty() && t == hhmm
+        })
+        .filter(|w| fired.get(&w.id).map(|d| d != date).unwrap_or(true))
+        .map(|w| w.id.clone())
+        .collect()
 }
 
 enum TickOutcome {
@@ -344,5 +385,23 @@ mod tests {
             }
             _ => panic!("expected break completion"),
         }
+    }
+
+    #[test]
+    fn scheduled_workflows_fire_once_per_day_f51() {
+        use crate::settings::{AiSettings, AxWorkflow};
+        let mut ai = AiSettings::default();
+        ai.daily_briefing_time = "09:00".into();
+        ai.ax_workflows = vec![
+            AxWorkflow { id: "a".into(), schedule_enabled: true, schedule_time: Some("08:30".into()), ..Default::default() },
+            AxWorkflow { id: "b".into(), schedule_enabled: true, schedule_time: None, ..Default::default() },
+            AxWorkflow { id: "c".into(), schedule_enabled: false, schedule_time: Some("08:30".into()), ..Default::default() },
+        ];
+        let mut fired = std::collections::HashMap::new();
+        assert_eq!(due_scheduled_workflows(&ai, "08:30", "2026-12-18", &fired), vec!["a".to_string()]);
+        assert_eq!(due_scheduled_workflows(&ai, "09:00", "2026-12-18", &fired), vec!["b".to_string()]);
+        fired.insert("a".to_string(), "2026-12-18".to_string());
+        assert!(due_scheduled_workflows(&ai, "08:30", "2026-12-18", &fired).is_empty());
+        assert_eq!(due_scheduled_workflows(&ai, "08:30", "2026-12-19", &fired), vec!["a".to_string()]);
     }
 }

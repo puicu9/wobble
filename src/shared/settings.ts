@@ -121,6 +121,7 @@ export interface CustomSkill {
   id: string;
   label: string;
   prompt: string;
+  category?: string;
 }
 
 /** 다턴 대화 턴 단위 (Rust ChatTurn과 동일 구조) */
@@ -176,26 +177,40 @@ export interface McpEnvVarInput {
   clear_value?: boolean;
 }
 
-/** 로컬 MCP(stdio) 서버 설정 UI 조회 뷰 */
+/** MCP 전송 유형 (F50) */
+export type McpTransport = "stdio" | "http";
+
+/** MCP 툴 위험도 (F50) */
+export type McpToolRisk = "readonly" | "destructive" | "remote" | "default";
+
+/** 로컬/원격 MCP 서버 설정 UI 조회 뷰 */
 export interface McpServerConfigView {
   id: string;
   name: string;
   enabled: boolean;
+  transport?: McpTransport;
   command: string;
   args: string[];
   cwd?: string | null;
   env: McpEnvVarView[];
+  endpoint_url?: string;
+  has_auth_token?: boolean;
+  auth_token_masked?: string;
 }
 
-/** 로컬 MCP(stdio) 서버 설정 저장/테스트 입력 DTO */
+/** 로컬/원격 MCP 서버 설정 저장/테스트 입력 DTO */
 export interface McpServerConfigInput {
   id: string;
   name: string;
   enabled: boolean;
+  transport?: McpTransport;
   command: string;
   args: string[];
   cwd?: string | null;
   env: McpEnvVarInput[];
+  endpoint_url?: string;
+  auth_token_update?: string | null;
+  clear_auth_token?: boolean;
 }
 
 /** 비침습 음성 입력(STT) 제공자 */
@@ -235,28 +250,243 @@ export interface VoiceSettingsUpdateInput {
   tts_rate: number;
 }
 
-/** 다단계 AX 워크플로우 단계 유형 (F45) */
+/** 다단계 AX 워크플로우 단계 유형 (F45, F51) */
 export type AxWorkflowStepKind =
   | "ai_prompt"
   | "extract_todos"
   | "save_note"
   | "send_webhook"
-  | "copy_clipboard";
+  | "copy_clipboard"
+  | "knowledge_search"
+  | "mcp_tool"
+  | "ocr_file";
 
-/** 다단계 AX 워크플로우 단일 단계 (F45) */
+/** 다단계 AX 워크플로우 단일 단계 (F45, F51) */
 export interface AxWorkflowStep {
   kind: AxWorkflowStepKind | string;
   label: string;
   prompt_template?: string | null;
   note_profile?: string | null;
+  knowledge_query?: string | null;
+  mcp_server_id?: string | null;
+  mcp_tool_name?: string | null;
+  mcp_args_template?: string | null;
+  ocr_file_path?: string | null;
+  disabled_by_import?: boolean;
 }
 
-/** 다단계 AX 워크플로우 정의 (F45, 2~3단계) */
+/** 다단계 AX 워크플로우 정의 (F45, F51: 2~5단계) */
 export interface AxWorkflow {
   id: string;
   name: string;
   description: string;
   steps: AxWorkflowStep[];
+  shortcut?: string | null;
+  schedule_enabled?: boolean;
+  schedule_time?: string | null;
+}
+
+/** F47 백그라운드 지식 역색인 상태 */
+export type KnowledgeIndexState = "idle" | "indexing" | "paused" | "error";
+
+export interface KnowledgeIndexFailure {
+  file_path: string;
+  file_name: string;
+  reason: string;
+  occurred_at: number;
+}
+
+export interface KnowledgeIndexStatus {
+  state: KnowledgeIndexState;
+  processed_files: number;
+  total_files: number;
+  indexed_chunks: number;
+  office_files: number;
+  watcher_active: boolean;
+  ollama_embed_active: boolean;
+  updated_at: number;
+  failures: KnowledgeIndexFailure[];
+}
+
+export interface KnowledgeSearchHit {
+  file_path: string;
+  file_name: string;
+  page_or_sheet?: string | null;
+  snippet: string;
+  score: number;
+  ocr: boolean;
+  reranked_by_embed: boolean;
+}
+
+/** F48 스마트 라우팅 & 프라이버시 */
+export type PrivacyMode = "standard" | "local_preferred" | "local_only";
+
+export interface RoutingChainEntry {
+  provider: AiProvider;
+  model: string;
+  enabled: boolean;
+}
+
+export interface RoutingRules {
+  vision_provider?: AiProvider | null;
+  vision_model?: string | null;
+  long_context_provider?: AiProvider | null;
+  long_context_model?: string | null;
+  long_context_threshold_chars: number;
+  secret_force_local_ollama: boolean;
+}
+
+export interface AiRoutingSettings {
+  privacy_mode: PrivacyMode;
+  allow_cloud_fallback: boolean;
+  chain: RoutingChainEntry[];
+  rules: RoutingRules;
+  compact_history_enabled: boolean;
+}
+
+/** F49 앱 컨텍스트 & OS 로컬 OCR */
+export interface AppContextProfile {
+  id: string;
+  exe_names: string[];
+  display_name: string;
+  recommended_role: AiRole | string;
+  recommended_skill_ids: string[];
+  builtin: boolean;
+}
+
+export interface AppContextSettings {
+  enabled: boolean;
+  custom_profiles: AppContextProfile[];
+  user_blocklist: string[];
+}
+
+export interface DetectedAppContext {
+  exe_name: string;
+  blocked: boolean;
+  profile?: AppContextProfile | null;
+}
+
+export interface OcrSettings {
+  bg_folder_ocr_enabled: boolean;
+  preferred_lang: string;
+}
+
+export interface OcrLanguageStatus {
+  available: boolean;
+  installed_tags: string[];
+  recommended_tag: string;
+}
+
+export interface OcrExtractResult {
+  file_path: string;
+  file_name: string;
+  pages_processed: number;
+  total_pages: number;
+  truncated_by_plan: boolean;
+  text: string;
+  ocr: true;
+}
+
+/** F50 Claude Desktop 가져오기 & 병렬 HIL */
+export interface ClaudeImportPreviewServer {
+  name: string;
+  command: string;
+  args: string[];
+  env: { key: string; value_masked: string; is_secret_suggested: boolean; raw_value: string }[];
+  already_exists: boolean;
+}
+
+export interface ClaudeImportPreviewResult {
+  file_path: string;
+  servers: ClaudeImportPreviewServer[];
+}
+
+export interface McpBatchApprovalItem {
+  call_id: string;
+  server_id: string;
+  server_name: string;
+  transport: McpTransport;
+  tool_name: string;
+  arguments_json: string;
+  risk: McpToolRisk;
+  read_only_hint: boolean;
+  destructive_hint: boolean;
+  allow_session_eligible: boolean;
+}
+
+export interface McpBatchApprovalDecision {
+  call_id: string;
+  approved: boolean;
+  allow_for_session: boolean;
+}
+
+export interface McpSessionAllowEntry {
+  server_id: string;
+  server_name: string;
+  tool_name: string;
+}
+
+/** F51 .wobblepack v2 */
+export interface WobblePackMeta {
+  name: string;
+  description: string;
+  author: string;
+  version: string;
+  exported_at: number;
+  webhook_urls?: string[];
+  mcp_server_refs?: string[];
+}
+
+export interface WobblePackV2 {
+  schema: 2;
+  skills: CustomSkill[];
+  workflows: AxWorkflow[];
+  app_profiles: AppContextProfile[];
+  meta: WobblePackMeta;
+  signature?: string | null;
+}
+
+export interface WobblePackImportPreview {
+  file_path: string;
+  verified_official: boolean;
+  meta: WobblePackMeta;
+  skills: CustomSkill[];
+  workflows: AxWorkflow[];
+  app_profiles: AppContextProfile[];
+  disabled_webhook_count: number;
+  disabled_mcp_ref_count: number;
+  permission_warnings: string[];
+}
+
+export interface WobblePackImportApplied {
+  imported_skills: number;
+  imported_workflows: number;
+  imported_profiles: number;
+  disabled_external_steps: number;
+}
+
+export interface ExportWobblePackParams {
+  targetPath: string;
+  skillIds: string[];
+  workflowIds: string[];
+  appProfileIds: string[];
+  packName: string;
+  author: string;
+  description: string;
+}
+
+export interface ApplyWobblePackParams {
+  filePath: string;
+  selectedSkillIds: string[];
+  selectedWorkflowIds: string[];
+  selectedProfileIds: string[];
+}
+
+export interface ExecuteMcpToolDirectParams {
+  requestId: string;
+  serverId: string;
+  toolName: string;
+  argumentsJson: string;
 }
 
 /** UI 반환 및 ai-settings-changed 이벤트 전용 AI 설정 뷰 (평문 키 완전 차단) */
@@ -279,6 +509,10 @@ export interface AiSettingsView {
   mcp_servers?: McpServerConfigView[];
   voice?: VoiceSettingsView;
   ax_workflows?: AxWorkflow[];
+  routing?: AiRoutingSettings;
+  app_context?: AppContextSettings;
+  ocr?: OcrSettings;
+  knowledge_ollama_embed?: boolean;
 }
 
 /** save_ai_settings / test_ai_connection / list_ai_models 입력 DTO */
@@ -300,6 +534,10 @@ export interface AiSettingsUpdateInput {
   mcp_servers?: McpServerConfigInput[];
   voice?: VoiceSettingsUpdateInput;
   ax_workflows?: AxWorkflow[];
+  routing?: AiRoutingSettings;
+  app_context?: AppContextSettings;
+  ocr?: OcrSettings;
+  knowledge_ollama_embed?: boolean;
 }
 
 /** 참고 출처 배지 (F39, F42 page_or_sheet) */
@@ -308,9 +546,10 @@ export interface SourceCitation {
   label: string;
   file_path?: string | null;
   page_or_sheet?: string | null;
+  reranked_by_embed?: boolean;
 }
 
-/** MCP 툴 실행 기록 (F43) */
+/** MCP 툴 실행 기록 (F43, F50) */
 export interface ToolExecutionRecord {
   call_id: string;
   server_name: string;
@@ -318,9 +557,11 @@ export interface ToolExecutionRecord {
   arguments_preview: string;
   status: "approved" | "rejected" | "error";
   output_preview?: string | null;
+  transport?: string | null;
+  risk?: string | null;
 }
 
-/** 영구 대화 메시지 레코드 (F40, F43, F45) */
+/** 영구 대화 메시지 레코드 (F40, F43, F45, F48) */
 export interface ChatMessageRecord {
   id: string;
   role: "user" | "assistant";
@@ -335,6 +576,9 @@ export interface ChatMessageRecord {
   attachment_names?: string[];
   tool_calls?: ToolExecutionRecord[];
   workflow_name?: string | null;
+  routed_provider?: string | null;
+  fallback_from?: string | null;
+  history_compacted?: boolean;
 }
 
 /** 영구 대화 세션 (F40) */
@@ -365,6 +609,7 @@ export interface ChatAttachment {
   file_path?: string | null;
   doc_type?: "pdf" | "docx" | "xlsx" | null;
   page_or_sheet_count?: number | null;
+  ocr?: boolean | null;
 }
 
 /** 지식 폴더 색인 요약 (F42) */
@@ -376,19 +621,23 @@ export interface KnowledgeIndexSummary {
   updated_at: number;
 }
 
-/** MCP 진단 유형 (F43) */
+/** MCP 진단 유형 (F43, F50) */
 export type McpDiagnosisKind =
   | "ok"
   | "command_not_found"
   | "spawn_failed"
   | "timeout"
   | "protocol_error"
+  | "remote_auth_failed"
+  | "remote_connect_failed"
   | "unknown";
 
-/** MCP 툴 정보 (F43) */
+/** MCP 툴 정보 (F43, F50) */
 export interface McpToolInfo {
   name: string;
   description: string;
+  read_only_hint?: boolean;
+  destructive_hint?: boolean;
 }
 
 /** MCP 서버 연결 테스트 결과 (F43) */
@@ -490,6 +739,9 @@ export interface AskPetAiStreamParams {
   customPrompt?: string;
   attachments?: ChatAttachment[];
   includeMcp?: boolean;
+  images?: string[];
+  overrideProvider?: string;
+  overrideModel?: string;
 }
 
 /** AI 스트리밍 청크 이벤트 페이로드 */
@@ -509,15 +761,52 @@ export interface AiStreamDonePayload {
   aborted: boolean;
   tool_calls?: ToolExecutionRecord[];
   /** F43: 도구 거절·최대 라운드 초과 시 "E27" (응답 끝에 `[E27] ...` 안내 문구가 함께 붙음) */
-  notice_code?: "E27" | null;
+  notice_code?: "E27" | string | null;
+  /** F48 라우팅/폴백 메타 */
+  routed_provider?: string | null;
+  fallback_from?: string | null;
+  fallback_reason?: string | null;
+  history_compacted?: boolean;
 }
+
+export type AiStreamDonePayloadV07 = AiStreamDonePayload;
 
 /** AI 스트리밍 오류 이벤트 페이로드 */
 export interface AiStreamErrorPayload {
   request_id: string;
-  code: "E14" | "E15" | "E16" | "E18" | "E20" | "E21" | "E23" | "E25" | "E26" | "E27" | "E28" | "E29" | string;
+  code: "E14" | "E15" | "E16" | "E18" | "E20" | "E21" | "E23" | "E25" | "E26" | "E27" | "E28" | "E29" | "E30" | "E31" | "E32" | "E33" | "E34" | string;
   message: string;
   diagnosis_kind: DiagnosisKind | null;
+  partial_text?: string | null;
+  can_continue_other_model?: boolean;
+  next_provider?: string | null;
+  next_model?: string | null;
+}
+
+export type AiStreamErrorPayloadV07 = AiStreamErrorPayload;
+
+/** F47 knowledge-index-progress 이벤트 페이로드 */
+export type KnowledgeIndexProgressPayload = KnowledgeIndexStatus;
+
+/** F49 app-context-detected 이벤트 페이로드 */
+export type AppContextDetectedPayload = DetectedAppContext;
+
+/** F50 ai-tool-batch-approval-required 이벤트 페이로드 */
+export interface AiToolBatchApprovalRequiredPayload {
+  request_id: string;
+  calls: McpBatchApprovalItem[];
+  mode: "native" | "bridge";
+  round: number;
+  max_rounds: number;
+  from_tool_output: boolean;
+}
+
+/** F51 workflow-trigger 이벤트 페이로드 */
+export interface WorkflowTriggerPayload {
+  id: number;
+  created_at_ms: number;
+  workflow_id: string;
+  source: "shortcut" | "schedule";
 }
 
 /** F43 HIL MCP 툴 승인 요청 이벤트 페이로드 */
@@ -702,6 +991,9 @@ export function askpetaistream(params: AskPetAiStreamParams): Promise<void> {
     customPrompt: params.customPrompt,
     attachments: params.attachments,
     includeMcp: params.includeMcp,
+    images: params.images,
+    overrideProvider: params.overrideProvider,
+    overrideModel: params.overrideModel,
   });
 }
 
@@ -802,9 +1094,87 @@ export function exportallchatsessions(targetPath: string): Promise<void> {
   return invoke("export_all_chat_sessions", { targetPath });
 }
 
-/** F44: 리스너 등록 전에 발생한 전역 음성 단축키 페이로드를 1회 꺼낸다 */
+/** F45: 리스너 등록 전에 발생한 전역 음성 단축키 페이로드를 1회 꺼낸다 */
 export function takependingquickvoiceinput(): Promise<QuickVoiceInputPayload | null> {
   return invoke("take_pending_quick_voice_input");
+}
+
+/** F47: 백그라운드 지식 역색인 상태 조회 */
+export function getKnowledgeIndexStatus(): Promise<KnowledgeIndexStatus> {
+  return invoke("get_knowledge_index_status");
+}
+
+/** F47: 백그라운드 지식 역색인 일시정지/재개 */
+export function pauseKnowledgeIndexing(paused: boolean): Promise<KnowledgeIndexStatus> {
+  return invoke("pause_knowledge_indexing", { paused });
+}
+
+/** F47/F51: 지식 역색인 검색 */
+export function searchKnowledgeIndex(query: string, limit?: number): Promise<KnowledgeSearchHit[]> {
+  return invoke("search_knowledge_index", { query, limit });
+}
+
+/** F49: 포그라운드 앱 컨텍스트 1회 감지 */
+export function detectForegroundAppContext(): Promise<DetectedAppContext> {
+  return invoke("detect_foreground_app_context");
+}
+
+/** F49: OS 내장 로컬 OCR 언어팩 확인 */
+export function checkLocalOcrLanguages(): Promise<OcrLanguageStatus> {
+  return invoke("check_local_ocr_languages");
+}
+
+/** F49: 스캔 PDF OS 내장 로컬 OCR 실행 (HIL 승인 후 호출) */
+export function runLocalOcrOnFile(filePath: string, maxPages?: number): Promise<OcrExtractResult> {
+  return invoke("run_local_ocr_on_file", { filePath, maxPages });
+}
+
+/** F50: claude_desktop_config.json 가져오기 미리보기 */
+export function previewClaudeDesktopConfig(filePath: string): Promise<ClaudeImportPreviewResult> {
+  return invoke("preview_claude_desktop_config", { filePath });
+}
+
+/** F50: MCP 2.0 병렬 묶음 승인 응답 전달 */
+export function respondMcpBatchApproval(
+  requestId: string,
+  decisions: McpBatchApprovalDecision[],
+): Promise<boolean> {
+  return invoke("respond_mcp_batch_approval", { requestId, decisions });
+}
+
+/** F50: 현재 세션 허용된 로컬 읽기 전용 툴 목록 */
+export function listMcpSessionAllows(): Promise<McpSessionAllowEntry[]> {
+  return invoke("list_mcp_session_allows");
+}
+
+/** F50: 세션 허용 즉시 해제 */
+export function revokeMcpSessionAllow(serverId: string, toolName: string): Promise<boolean> {
+  return invoke("revoke_mcp_session_allow", { serverId, toolName });
+}
+
+/** F51: .wobblepack v2 내보내기 (Pro) */
+export function exportWobblePack(params: ExportWobblePackParams): Promise<void> {
+  return invoke("export_wobble_pack", { ...params });
+}
+
+/** F51: .wobblepack v2 가져오기 미리보기 & 서명/권한 요약 */
+export function previewWobblePack(filePath: string): Promise<WobblePackImportPreview> {
+  return invoke("preview_wobble_pack", { filePath });
+}
+
+/** F51: .wobblepack v2 가져오기 적용 */
+export function applyWobblePackImport(params: ApplyWobblePackParams): Promise<WobblePackImportApplied> {
+  return invoke("apply_wobble_pack_import", { ...params });
+}
+
+/** F51: 대기 중인 워크플로우 트리거 1회 소비 */
+export function takePendingWorkflowTrigger(): Promise<WorkflowTriggerPayload | null> {
+  return invoke("take_pending_workflow_trigger");
+}
+
+/** F51: 워크플로우 mcp_tool 단계 직접 실행 (HIL 필수 경유) */
+export function executeMcpToolDirect(params: ExecuteMcpToolDirectParams): Promise<ToolExecutionRecord> {
+  return invoke("execute_mcp_tool_direct", { ...params });
 }
 
 /** 저장된 다중 대화 세션 목록 조회 */

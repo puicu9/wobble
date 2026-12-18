@@ -740,6 +740,8 @@ fn resolve_pet_monitor_rect(app: Option<&AppHandle>) -> (i32, i32, u32, u32, Str
 #[cfg(target_os = "windows")]
 pub fn capture_active_or_screen(app: Option<&AppHandle>) -> Result<CaptureResult, String> {
     use windows_sys::Win32::Foundation::RECT;
+    // v0.7 F49: 보안 앱(내장·사용자 차단 목록)이 포그라운드면 자동 캡처 차단 (E22)
+    crate::app_context::check_capture_allowed(app)?;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId,
     };

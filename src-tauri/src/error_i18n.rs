@@ -129,6 +129,40 @@ pub(crate) const ERROR_DETAIL_EN: &[(&str, &str)] = &[
     ("등록되지 않은 MCP 서버입니다", "Unregistered MCP server"),
     ("오디오 Base64 디코딩 실패", "Audio Base64 decoding failed"),
     ("음성 전사 응답에 text 필드가 없습니다", "The transcription response has no text field"),
+    // ---- v0.7: knowledge_index.rs / office_doc.rs 격리 추출 ----
+    ("지식 역색인 파일 쓰기 실패", "Failed to write the knowledge index file"),
+    ("지식 역색인 직렬화 실패", "Failed to serialize the knowledge index"),
+    ("지식 색인 워커가 실행 중이 아닙니다", "The knowledge indexing worker is not running"),
+    ("격리 추출 프로세스를 시작할 수 없습니다", "Could not start the isolated extraction process"),
+    ("격리 추출 프로세스가 시간 내에 끝나지 않았습니다", "The isolated extraction process did not finish in time"),
+    ("격리 추출 프로세스가 비정상 종료되었습니다", "The isolated extraction process exited abnormally"),
+    ("격리 추출 결과를 해석할 수 없습니다", "Could not parse the isolated extraction result"),
+    // ---- v0.7: local_ocr.rs ----
+    ("OCR 언어팩이 설치되어 있지 않습니다", "No OCR language pack is installed"),
+    ("OCR 엔진을 만들 수 없습니다", "Could not create the OCR engine"),
+    ("PDF 문서를 열 수 없습니다", "Could not open the PDF document"),
+    ("PDF 페이지를 렌더링할 수 없습니다", "Could not render the PDF page"),
+    ("이미지를 디코딩할 수 없습니다", "Could not decode the image"),
+    ("텍스트 인식에 실패했습니다", "Text recognition failed"),
+    ("로컬 OCR은 PDF·이미지 파일만 지원합니다", "Local OCR supports only PDF and image files"),
+    ("현재 OS에서는 로컬 OCR을 지원하지 않습니다", "Local OCR is not supported on this OS"),
+    // ---- v0.7: mcp.rs 원격 Streamable HTTP · Claude 가져오기 ----
+    ("원격 MCP 서버 인증에 실패했습니다", "Remote MCP server authentication failed"),
+    ("원격 MCP 서버에 연결할 수 없습니다", "Could not connect to the remote MCP server"),
+    ("원격 MCP 응답 형식이 올바르지 않습니다", "The remote MCP response format is invalid"),
+    ("Claude Desktop 설정 파일을 읽을 수 없습니다", "Could not read the Claude Desktop config file"),
+    ("Claude Desktop 설정 파일 형식이 올바르지 않습니다", "The Claude Desktop config file format is invalid"),
+    ("사용자가 도구 실행을 거절했습니다", "The user declined the tool call"),
+    ("비활성화된 MCP 서버입니다", "The MCP server is disabled"),
+    ("도구 인자 JSON이 올바르지 않습니다", "The tool arguments JSON is invalid"),
+    ("도구 실행 스레드가 비정상 종료되었습니다", "The tool execution thread terminated abnormally"),
+    ("시크릿이 감지되어 원격 자동 폴백을 중단했습니다", "A secret was detected, so automatic fallback to a remote model was stopped"),
+    // ---- v0.7: wobble_pack.rs ----
+    ("팩 파일을 읽을 수 없습니다", "Could not read the pack file"),
+    ("팩 파일 쓰기 실패", "Failed to write the pack file"),
+    ("팩 직렬화 실패", "Failed to serialize the pack"),
+    ("내보낼 항목이 없습니다", "There is nothing to export"),
+    ("저장 경로가 올바르지 않습니다", "The save path is invalid"),
 ];
 
 /// 한글 음절·자모 여부 (N2/V40 검증용)

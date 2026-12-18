@@ -414,6 +414,174 @@
   --wf-kind-clip-bg: var(--surface-2);
   --wf-kind-clip-text: var(--text);
 
+  /* ---------- 16. F47 백그라운드 증분 지식 색인 진행 바 · 일시정지 · 실패 목록 ---------- */
+  --bg-index-bar-bg: light-dark(#fff9f0, #2a241d);
+  --bg-index-bar-border: light-dark(#f0d1a8, rgb(255 165 61 / 0.36));
+  --bg-index-bar-text: var(--text, #231f1b);
+  --bg-index-bar-muted: var(--muted, #6e665d);
+  --bg-index-bar-radius: var(--radius-md, 8px);
+
+  --bg-index-track: light-dark(rgb(242 138 18 / 0.16), rgb(255 165 61 / 0.18));
+  --bg-index-fill: var(--accent, #f28a12);
+  --bg-index-fill-paused: var(--warning, #8a5a00);
+  --bg-index-fill-done: var(--success, #1e8a4c);
+  --bg-index-stripe-duration: 1400ms;
+
+  --bg-index-pause-bg: var(--panel, #ffffff);
+  --bg-index-pause-border: var(--border-strong, #cfc8bd);
+  --bg-index-pause-active-bg: var(--warning-soft, #fff6d6);
+  --bg-index-pause-active-border: var(--warning-border, #f0d78a);
+  --bg-index-pause-active-text: var(--warning, #8a5a00);
+
+  --bg-index-fail-bg: var(--danger-soft, #fdecec);
+  --bg-index-fail-border: var(--danger-border, #f3b8b8);
+  --bg-index-fail-text: var(--danger, #c62828);
+
+  --bg-index-watch-bg: var(--success-soft, #e6f5ec);
+  --bg-index-watch-border: var(--success-border, #a8ddbe);
+  --bg-index-watch-text: var(--success, #1e8a4c);
+
+  /* ---------- 17. F48 스마트 라우팅 체인 · 폴백 배지 · local_only(E30) · 압축 ---------- */
+  --routing-fallback-bg: light-dark(#eef4ff, rgb(122 167 255 / 0.16));
+  --routing-fallback-border: light-dark(#b7cdf3, rgb(122 167 255 / 0.42));
+  --routing-fallback-text: light-dark(#1f53ad, #9bc0ff);
+
+  --local-only-bg: light-dark(#e6f6ed, rgb(74 203 127 / 0.16));
+  --local-only-border: light-dark(#98d6b2, rgb(74 203 127 / 0.44));
+  --local-only-text: light-dark(#156b3a, #6ce09b);
+
+  --local-block-bg: light-dark(#fef3f2, rgb(255 107 107 / 0.15));
+  --local-block-border: var(--danger-border, #f3b8b8);
+  --local-block-accent: var(--danger, #c62828);
+  --local-block-text: var(--text, #231f1b);
+
+  --routing-rank-1-bg: var(--accent, #f28a12);
+  --routing-rank-1-text: var(--on-accent, #2b1a0e);
+  --routing-rank-2-bg: var(--info-soft, #eaf1fd);
+  --routing-rank-2-text: var(--info, #2563c9);
+  --routing-rank-3-bg: var(--surface-2, #f0ede8);
+  --routing-rank-3-text: var(--muted, #6e665d);
+
+  --routing-continue-bg: var(--panel, #ffffff);
+  --routing-continue-border: var(--accent, #f28a12);
+  --routing-continue-text: var(--accent-text, #b35a00);
+  --routing-continue-hover: var(--accent-soft, #fff0db);
+
+  --history-compact-bg: var(--surface-2, #f0ede8);
+  --history-compact-border: var(--border, #e2ddd5);
+  --history-compact-text: var(--muted, #6e665d);
+
+  /* ---------- 18. F49 앱 컨텍스트 추천 칩 · 멀티 이미지(4장) 비교 그리드 · 로컬 OCR 카드 ---------- */
+  --app-ctx-bg: light-dark(#f4f7fd, rgb(122 167 255 / 0.11));
+  --app-ctx-border: light-dark(#c7d9f7, rgb(122 167 255 / 0.34));
+  --app-ctx-chip-bg: var(--panel, #ffffff);
+  --app-ctx-chip-border: light-dark(#9cbef2, rgb(122 167 255 / 0.45));
+  --app-ctx-chip-text: light-dark(#1c4d9e, #98beff);
+  --app-ctx-skill-bg: var(--accent-soft, #fff0db);
+  --app-ctx-skill-border: color-mix(in srgb, var(--accent, #f28a12) 45%, transparent);
+  --app-ctx-skill-text: var(--accent-text, #b35a00);
+
+  --app-block-bg: light-dark(#f6f1eb, #2e2925);
+  --app-block-border: var(--border-strong, #cfc8bd);
+  --app-block-text: var(--muted, #6e665d);
+  --app-block-locked-bg: var(--warning-soft, #fff6d6);
+  --app-block-locked-border: var(--warning-border, #f0d78a);
+  --app-block-locked-text: var(--warning, #8a5a00);
+
+  --compare-tray-bg: var(--surface-2, #f0ede8);
+  --compare-tray-border: var(--border, #e2ddd5);
+  --compare-tray-radius: var(--radius-md, 8px);
+  --compare-grid-gap: 6px;
+  --compare-thumb-w: 72px;
+  --compare-thumb-h: 50px;
+  --compare-thumb-radius: var(--radius-sm, 6px);
+  --compare-thumb-border: var(--border-strong, #cfc8bd);
+  --compare-idx-bg: light-dark(rgb(35 31 27 / 0.78), rgb(0 0 0 / 0.78));
+  --compare-idx-text: #ffffff;
+  --compare-cta-bg: var(--accent, #f28a12);
+  --compare-cta-hover: var(--accent-hover, #df7c09);
+  --compare-cta-text: var(--on-accent, #2b1a0e);
+
+  --ocr-card-bg: light-dark(#f5fbf7, #1e2823);
+  --ocr-card-border: light-dark(#a8ddbe, rgb(74 203 127 / 0.42));
+  --ocr-card-accent: var(--success, #1e8a4c);
+  --ocr-card-radius: var(--radius-lg, 12px);
+  --ocr-tag-bg: var(--success-soft, #e6f5ec);
+  --ocr-tag-border: var(--success-border, #a8ddbe);
+  --ocr-tag-text: var(--success, #1e8a4c);
+
+  /* ---------- 19. F50 MCP 2.0 병렬 승인 묶음 카드 · 위험도 배지 · 세션 허용 · Claude 가져오기 ---------- */
+  --mcp-batch-bg: var(--mcp-hil-bg, light-dark(#fffaf2, #2b241d));
+  --mcp-batch-border: var(--mcp-hil-border, light-dark(#f2c28b, rgb(255 165 61 / 0.45)));
+  --mcp-batch-item-bg: var(--panel, #ffffff);
+  --mcp-batch-item-border: var(--border, #e2ddd5);
+  --mcp-batch-item-radius: var(--radius-md, 8px);
+
+  --mcp-risk-readonly-bg: var(--success-soft, #e6f5ec);
+  --mcp-risk-readonly-border: var(--success-border, #a8ddbe);
+  --mcp-risk-readonly-text: var(--success, #1e8a4c);
+
+  --mcp-risk-destructive-bg: var(--danger-soft, #fdecec);
+  --mcp-risk-destructive-border: var(--danger-border, #f3b8b8);
+  --mcp-risk-destructive-text: var(--danger, #c62828);
+
+  --mcp-risk-remote-bg: light-dark(#f3ecfd, rgb(179 136 255 / 0.16));
+  --mcp-risk-remote-border: light-dark(#d1bcf5, rgb(179 136 255 / 0.42));
+  --mcp-risk-remote-text: light-dark(#622eb0, #cfb2ff);
+
+  --mcp-session-allow-bg: light-dark(#edf9f2, rgb(74 203 127 / 0.12));
+  --mcp-session-allow-border: var(--success-border, #a8ddbe);
+  --mcp-session-allow-text: var(--success, #1e8a4c);
+  --mcp-session-locked-bg: var(--surface-2, #f0ede8);
+  --mcp-session-locked-text: var(--muted, #6e665d);
+
+  --mcp-inject-bg: var(--warning-soft, #fff6d6);
+  --mcp-inject-border: var(--warning-border, #f0d78a);
+  --mcp-inject-text: var(--warning, #8a5a00);
+
+  --claude-import-bg: light-dark(#f8f6f2, #24211e);
+  --claude-import-border: light-dark(#d8cfc3, #453f39);
+  --claude-import-secret-bg: var(--warning-soft, #fff6d6);
+  --claude-import-secret-text: var(--warning, #8a5a00);
+
+  /* ---------- 20. F51 5단계 /wf 확장 · .wobblepack 가져오기 권한 요약 · 서명 배지 ---------- */
+  --wf-step-failed-bg: var(--danger, #c62828);
+  --wf-step-failed-text: #ffffff;
+  --wf-step-paused-bg: var(--warning-soft, #fff6d6);
+  --wf-step-paused-border: var(--warning-border, #f0d78a);
+  --wf-step-paused-text: var(--warning, #8a5a00);
+  --wf-resume-bg: var(--panel, #ffffff);
+  --wf-resume-border: var(--accent, #f28a12);
+  --wf-resume-text: var(--accent-text, #b35a00);
+  --wf-resume-hover: var(--accent-soft, #fff0db);
+
+  --wf-kind-knowledge-bg: light-dark(#e9f5ff, rgb(100 181 246 / 0.16));
+  --wf-kind-knowledge-text: light-dark(#175996, #8ac8ff);
+  --wf-kind-mcp-bg: light-dark(#fff1e0, rgb(255 165 61 / 0.18));
+  --wf-kind-mcp-text: light-dark(#a65200, #ffb566);
+  --wf-kind-ocr-bg: var(--success-soft, #e6f5ec);
+  --wf-kind-ocr-text: var(--success, #1e8a4c);
+
+  --wf-var-bg: var(--surface-2, #f0ede8);
+  --wf-var-border: var(--border, #e2ddd5);
+  --wf-var-text: var(--accent-text, #b35a00);
+
+  --pack-review-bg: light-dark(#fcfaf6, #25221f);
+  --pack-review-border: light-dark(#dfd6c9, #46403a);
+  --pack-review-radius: var(--radius-lg, 12px);
+
+  --pack-sig-verified-bg: var(--success-soft, #e6f5ec);
+  --pack-sig-verified-border: var(--success-border, #a8ddbe);
+  --pack-sig-verified-text: var(--success, #1e8a4c);
+
+  --pack-sig-unverified-bg: var(--warning-soft, #fff6d6);
+  --pack-sig-unverified-border: var(--warning-border, #f0d78a);
+  --pack-sig-unverified-text: var(--warning, #8a5a00);
+
+  --pack-perm-disabled-bg: light-dark(#fff7eb, rgb(245 197 66 / 0.12));
+  --pack-perm-disabled-border: var(--warning-border, #f0d78a);
+  --pack-perm-disabled-text: var(--warning, #8a5a00);
+
   font-family: var(--font-ui);
   font-size: var(--fs-md);
   line-height: var(--lh-normal);
@@ -430,6 +598,7 @@
     --duration-slow: 0ms;
     --stream-cursor-blink: 0ms;
     --voice-pulse-duration: 0ms;
+    --bg-index-stripe-duration: 0ms;
   }
 }
 

@@ -3,12 +3,16 @@
 //! - Zip Bomb 방어: ZIP 헤더의 압축 해제 크기를 믿지 않고 실제 해제 바이트를 스트리밍으로 누적 측정한다.
 //! - `knowledge_cache.json`: `canonical_path + mtime + size` 키 캐시, 20MB 상한(오래된 순 축출), 손상 시 자동 초기화.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
+#[cfg(test)]
+use std::collections::HashSet;
 use std::fs;
 use std::io::{Cursor, Read, Seek, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant, UNIX_EPOCH};
+#[cfg(test)]
+use std::time::SystemTime;
 
 use quick_xml::events::Event;
 use quick_xml::reader::Reader;
@@ -16,7 +20,6 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 
 use crate::license::EntitlementState;
-use crate::settings::SettingsState;
 
 /// 허용 오피스 확장자 3종
 pub(crate) const OFFICE_EXTENSIONS: [&str; 3] = ["pdf", "docx", "xlsx"];
@@ -33,6 +36,7 @@ pub(crate) const MAX_ATTACHMENT_CHARS: usize = 12_000;
 /// 지식 폴더 RAG 캐시 파일당 추출 상한 (100,000자)
 pub(crate) const MAX_RAG_DOC_CHARS: usize = 100_000;
 /// 지식 캐시 파일 최대 크기 (20MB)
+#[cfg(test)]
 pub(crate) const MAX_CACHE_BYTES: usize = 20 * 1024 * 1024;
 /// 지식 캐시 파일명
 const KNOWLEDGE_CACHE_FILE: &str = "knowledge_cache.json";
@@ -40,9 +44,6 @@ const KNOWLEDGE_CACHE_FILE: &str = "knowledge_cache.json";
 const ERR_EMPTY: &str = "E25:OFFICE_EXTRACT_EMPTY";
 const ERR_ENCRYPTED: &str = "E25:OFFICE_ENCRYPTED";
 const ERR_CORRUPT: &str = "E25:OFFICE_CORRUPT_OR_BOMB";
-
-/// 캐시 파일 입출력 직렬화 잠금
-static KNOWLEDGE_CACHE_LOCK: Mutex<()> = Mutex::new(());
 
 /// 지식 폴더 색인 요약 (설정 창 표시용)
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -66,6 +67,7 @@ pub struct CachedDocSection {
 }
 
 /// 캐시된 문서 1건
+#[cfg(test)]
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CachedDocEntry {
@@ -81,6 +83,7 @@ pub struct CachedDocEntry {
 }
 
 /// `knowledge_cache.json` 최상위 구조
+#[cfg(test)]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct KnowledgeCacheFile {
@@ -91,6 +94,7 @@ pub struct KnowledgeCacheFile {
     pub entries: BTreeMap<String, CachedDocEntry>,
 }
 
+#[cfg(test)]
 impl Default for KnowledgeCacheFile {
     fn default() -> Self {
         Self {
@@ -143,6 +147,7 @@ impl Default for ZipLimits {
     }
 }
 
+#[cfg(test)]
 fn now_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -198,7 +203,7 @@ pub(crate) fn extract_from_bytes(
     limits: ZipLimits,
 ) -> Result<ExtractedDoc, String> {
     let mut doc = match doc_type {
-        "pdf" => extract_pdf(bytes)?,
+        "pdf" => extract_pdf(bytes, limits)?,
         "docx" | "xlsx" => {
             // 암호 보호 OOXML은 ZIP이 아닌 OLE2 복합 문서(D0 CF 11 E0)로 저장된다
             if bytes.starts_with(&[0xD0, 0xCF, 0x11, 0xE0]) {
@@ -532,8 +537,140 @@ fn sheet_xml_to_text(xml: &str, shared: &[String]) -> Result<String, String> {
 // PDF (텍스트 레이어)
 // -------------------------------------------------------------------
 
+/// PDF 텍스트 추출 진입점. (R1: Flate 해제 상한 선검사 + lopdf panic 격리)
+/// - `limits.entry`/`limits.total`을 Flate 스트림당/문서 합계 해제 상한으로 재사용한다 (기본 20MB / 50MB)
+fn extract_pdf(bytes: &[u8], limits: ZipLimits) -> Result<ExtractedDoc, String> {
+    guard_pdf_panic(|| {
+        // lopdf는 로드 시점(ObjStm)부터 상한 없이 해제하므로 원시 바이트에서 먼저 Flate 폭탄을 차단한다
+        check_pdf_flate_limits(bytes, limits)?;
+        extract_pdf_unguarded(bytes)
+    })
+}
+
+/// lopdf 로드·추출 중 panic이 나도 앱이 종료되지 않도록 E25(손상)로 바꾼다.
+/// release 프로필 `panic = "unwind"` 전제 (abort면 catch_unwind가 동작하지 않음)
+fn guard_pdf_panic<T>(f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|_| Err(ERR_CORRUPT.into()))
+}
+
+/// 원시 PDF 바이트에서 `/FlateDecode` 스트림을 찾아 실제 해제 바이트 수를 상한 내에서 센다.
+/// 스트림당 `limits.entry` 또는 누적 `limits.total`을 넘으면 E25(손상·폭탄)로 차단한다.
+/// 해제 불가(암호화·다중 필터·손상) 스트림은 폭탄 판정에서 제외하고 lopdf에 맡긴다.
+fn check_pdf_flate_limits(bytes: &[u8], limits: ZipLimits) -> Result<(), String> {
+    const KW: &[u8] = b"stream";
+    const END_KW: &[u8] = b"endstream";
+    let mut total = 0u64;
+    let mut pos = 0usize;
+    while let Some(off) = find_bytes(&bytes[pos..], KW) {
+        let kw = pos + off;
+        pos = kw + KW.len();
+        // "endstream"의 꼬리는 건너뛴다
+        if kw >= 3 && &bytes[kw - 3..kw] == b"end" {
+            continue;
+        }
+        // 키워드 직후 EOL(CRLF / LF / CR)이 있어야 스트림 본문 시작
+        let mut start = kw + KW.len();
+        match bytes.get(start) {
+            Some(b'\r') => {
+                start += 1;
+                if bytes.get(start) == Some(&b'\n') {
+                    start += 1;
+                }
+            }
+            Some(b'\n') => start += 1,
+            _ => continue,
+        }
+        let end = find_bytes(&bytes[start..], END_KW).map(|e| start + e).unwrap_or(bytes.len());
+        pos = end;
+        // 스트림 사전: 직전 "obj" 이후(최대 4KB)에서 /FlateDecode 확인
+        let dict_from = kw.saturating_sub(4096);
+        let window = &bytes[dict_from..kw];
+        let dict = find_last_bytes(window, b"obj").map(|i| &window[i..]).unwrap_or(window);
+        if find_bytes(dict, b"/FlateDecode").is_none() {
+            continue;
+        }
+        // 이미지 XObject는 텍스트 추출(lopdf load_mem·extract_text) 경로에서 해제되지 않으므로 상한 계산에서 제외한다
+        // (OCR 스캔 PDF·스크린샷 많은 PDF의 대용량 Flate 이미지가 E25로 오탐되는 것 방지)
+        if is_image_stream_dict(dict) {
+            continue;
+        }
+        let cap = limits.entry.min(limits.total.saturating_sub(total));
+        let n = zlib_inflated_len_capped(&bytes[start..end], cap)?;
+        total += n;
+    }
+    Ok(())
+}
+
+/// zlib 스트림을 `cap` 바이트까지만 실제로 해제해 길이를 센다. (`cap` 초과 시 E25)
+/// 외부 크레이트를 추가하지 않도록 기존 `zip` 크레이트의 deflate 해제기를 재사용한다:
+/// zlib 헤더(2바이트)를 떼어 낸 raw deflate 본문 앞에 ZIP 로컬 파일 헤더를 붙여 스트리밍으로 읽는다.
+fn zlib_inflated_len_capped(data: &[u8], cap: u64) -> Result<u64, String> {
+    // zlib 헤더: CM=8(deflate), (CMF*256+FLG) % 31 == 0, 프리셋 사전(FDICT) 미사용만 대상
+    let (Some(&cmf), Some(&flg)) = (data.first(), data.get(1)) else {
+        return Ok(0);
+    };
+    if cmf & 0x0F != 8 || (u16::from(cmf) * 256 + u16::from(flg)) % 31 != 0 || flg & 0x20 != 0 {
+        return Ok(0);
+    }
+    let raw = &data[2..];
+    let Ok(raw_len) = u32::try_from(raw.len()) else {
+        return Err(ERR_CORRUPT.into());
+    };
+    let mut header = Vec::with_capacity(30);
+    header.extend_from_slice(&0x0403_4b50u32.to_le_bytes()); // 로컬 파일 헤더 시그니처
+    header.extend_from_slice(&20u16.to_le_bytes()); // 필요 버전
+    header.extend_from_slice(&0u16.to_le_bytes()); // 플래그 (암호화·데이터 디스크립터 없음)
+    header.extend_from_slice(&8u16.to_le_bytes()); // 압축 방식: Deflated
+    header.extend_from_slice(&0u16.to_le_bytes()); // 수정 시각
+    header.extend_from_slice(&0x0021u16.to_le_bytes()); // 수정 날짜 (1980-01-01)
+    header.extend_from_slice(&0u32.to_le_bytes()); // CRC32 (불일치 오류는 길이 판정에 쓰지 않음)
+    header.extend_from_slice(&raw_len.to_le_bytes()); // 압축 크기
+    header.extend_from_slice(&0u32.to_le_bytes()); // 원본 크기 (헤더 값은 신뢰하지 않음)
+    header.extend_from_slice(&0u16.to_le_bytes()); // 파일명 길이
+    header.extend_from_slice(&0u16.to_le_bytes()); // 확장 필드 길이
+    let mut reader = Cursor::new(header).chain(raw);
+    let Ok(Some(entry)) = zip::read::read_zipfile_from_stream(&mut reader) else {
+        return Ok(0);
+    };
+    let mut limited = entry.take(cap + 1);
+    let mut buf = [0u8; 64 * 1024];
+    let mut count = 0u64;
+    loop {
+        match limited.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => count += n as u64,
+            // 손상 deflate·CRC 불일치는 폭탄 판정 대상이 아니므로 지금까지 센 길이로 끝낸다
+            Err(_) => break,
+        }
+    }
+    if count > cap {
+        return Err(ERR_CORRUPT.into());
+    }
+    Ok(count)
+}
+
+/// 스트림 사전이 `/Subtype /Image`(공백·줄바꿈 허용)인지 판정한다.
+fn is_image_stream_dict(dict: &[u8]) -> bool {
+    let Some(i) = find_bytes(dict, b"/Subtype") else {
+        return false;
+    };
+    let rest = &dict[i + b"/Subtype".len()..];
+    let skip = rest.iter().take_while(|b| b.is_ascii_whitespace()).count();
+    let rest = &rest[skip..];
+    // 이름 경계: "/Image" 뒤가 이름 문자(영숫자 등)면 다른 이름이다
+    rest.starts_with(b"/Image") && !rest.get(b"/Image".len()).is_some_and(|b| b.is_ascii_alphanumeric())
+}
+
+fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+fn find_last_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack.windows(needle.len()).rposition(|w| w == needle)
+}
+
 /// PDF 페이지별 텍스트 레이어를 추출한다. (스캔 PDF는 0자 → 상위에서 E25)
-fn extract_pdf(bytes: &[u8]) -> Result<ExtractedDoc, String> {
+fn extract_pdf_unguarded(bytes: &[u8]) -> Result<ExtractedDoc, String> {
     let has_encrypt_marker = bytes.windows(8).any(|w| w == b"/Encrypt");
     let doc = match lopdf::Document::load_mem(bytes) {
         Ok(d) => d,
@@ -580,21 +717,15 @@ fn extract_pdf(bytes: &[u8]) -> Result<ExtractedDoc, String> {
 // -------------------------------------------------------------------
 
 /// 캐시 키: 정규 경로(verbatim 접두 제거) 소문자
+#[cfg(test)]
 pub(crate) fn cache_key(canonical: &Path) -> String {
     crate::ai::strip_verbatim_prefix(canonical)
         .to_string_lossy()
         .to_lowercase()
 }
 
-fn cache_path(app: &AppHandle) -> Result<PathBuf, String> {
-    let dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| format!("앱 데이터 경로를 확인할 수 없습니다: {e}"))?;
-    Ok(dir.join(KNOWLEDGE_CACHE_FILE))
-}
-
 /// 캐시를 읽는다. 파일이 없으면 빈 캐시, 파싱 실패·버전 불일치면 빈 캐시로 초기화 후 덮어쓴다.
+#[cfg(test)]
 pub(crate) fn load_cache_from(path: &Path) -> KnowledgeCacheFile {
     let bytes = match fs::read(path) {
         Ok(b) => b,
@@ -611,6 +742,7 @@ pub(crate) fn load_cache_from(path: &Path) -> KnowledgeCacheFile {
 }
 
 /// 캐시를 원자적으로 저장한다. 직렬화 크기가 `limit`을 넘으면 `cached_at` 오래된 순으로 축출한다.
+#[cfg(test)]
 pub(crate) fn save_cache_with_limit(
     path: &Path,
     cache: &mut KnowledgeCacheFile,
@@ -655,7 +787,7 @@ pub(crate) fn save_cache_with_limit(
     })
 }
 
-fn file_mtime_secs(meta: &fs::Metadata) -> u64 {
+pub(crate) fn file_mtime_secs(meta: &fs::Metadata) -> u64 {
     meta.modified()
         .ok()
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
@@ -664,6 +796,7 @@ fn file_mtime_secs(meta: &fs::Metadata) -> u64 {
 }
 
 /// 캐시 조회 결과
+#[cfg(test)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum CacheLookup {
     /// mtime/size 일치 캐시 히트
@@ -675,6 +808,7 @@ pub(crate) enum CacheLookup {
 }
 
 /// 오피스 파일 1건을 캐시에서 찾거나(mtime·size 일치) 새로 추출해 캐시에 넣는다.
+#[cfg(test)]
 pub(crate) fn get_or_extract(cache: &mut KnowledgeCacheFile, path: &Path) -> CacheLookup {
     let Ok(canonical) = fs::canonicalize(path) else {
         return CacheLookup::Skipped;
@@ -781,10 +915,12 @@ pub(crate) fn collect_index_candidates(folder: &Path) -> IndexCandidates {
 }
 
 /// 검색용 오피스 문서 텍스트 (경로 + 위치별 섹션)
+#[cfg(test)]
 pub(crate) type OfficeDocText = (PathBuf, Vec<CachedDocSection>);
 
 /// 지식 폴더 전체를 증분 색인한다. (캐시 히트는 재파싱 없음, 사라진 파일 엔트리 제거)
 /// 반환: (요약, 검색용 오피스 문서 목록, 캐시 변경 여부)
+#[cfg(test)]
 pub(crate) fn index_folders(
     folders: &[String],
     cache: &mut KnowledgeCacheFile,
@@ -849,55 +985,195 @@ pub(crate) fn index_folders(
     (summary, docs, changed)
 }
 
-/// 질문 시점에 지식 폴더 오피스 문서를 캐시 기반으로 준비한다. (스트림 워커 전용, 실패 시 빈 목록)
-pub(crate) fn office_docs_for_search(app: &AppHandle, folders: &[String]) -> Vec<OfficeDocText> {
-    let Ok(path) = cache_path(app) else {
-        return Vec::new();
-    };
-    let _lock = KNOWLEDGE_CACHE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let mut cache = load_cache_from(&path);
-    let (_summary, docs, changed) = index_folders(folders, &mut cache);
-    if changed {
-        let _ = save_cache_with_limit(&path, &mut cache, MAX_CACHE_BYTES);
-    }
-    docs
-}
-
-/// 지식 폴더 오피스 문서를 다시 색인한다. (Pro 전용 E10, 폴더 0개면 0 요약)
+/// 지식 폴더를 다시 색인한다. (Pro 전용 E10, 폴더 0개면 0 요약)
+/// v0.7 F47: 질문·설정 경로를 막지 않도록 백그라운드 워커에 비블로킹 재색인 신호만 보내고 현재 요약을 즉시 반환한다.
 #[tauri::command]
 pub async fn reindex_knowledge_folders(app: AppHandle) -> Result<KnowledgeIndexSummary, String> {
-    let handle = app.clone();
-    let result = tauri::async_runtime::spawn_blocking(move || reindex_impl(&handle))
-        .await
-        .unwrap_or_else(|e| Err(format!("E25:OFFICE_CORRUPT_OR_BOMB:{e}")));
-    crate::error_i18n::localize_result(&app, result)
-}
-
-fn reindex_impl(app: &AppHandle) -> Result<KnowledgeIndexSummary, String> {
-    if !app.state::<EntitlementState>().is_pro() {
-        return Err("E10:PRO_REQUIRED".into());
-    }
-    let folders = app.state::<SettingsState>().ai_settings().knowledge_folders;
-    let path = cache_path(app)?;
-    let _lock = KNOWLEDGE_CACHE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let mut cache = load_cache_from(&path);
-    let (mut summary, _docs, _changed) = index_folders(&folders, &mut cache);
-    // 사용자가 명시적으로 다시 색인했으므로 갱신 시각을 항상 새로 기록한다
-    summary.updated_at = now_secs();
-    cache.summary = summary.clone();
-    save_cache_with_limit(&path, &mut cache, MAX_CACHE_BYTES)?;
-    Ok(summary)
-}
-
-/// 캐시 파일의 색인 요약을 읽는다. (없으면 0 요약)
-#[tauri::command]
-pub fn get_knowledge_index_summary(app: AppHandle) -> Result<KnowledgeIndexSummary, String> {
     let result = (|| {
-        let path = cache_path(&app)?;
-        let _lock = KNOWLEDGE_CACHE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        Ok(load_cache_from(&path).summary)
+        if !app.state::<EntitlementState>().is_pro() {
+            return Err("E10:PRO_REQUIRED".to_string());
+        }
+        crate::knowledge_index::request_reindex();
+        Ok(crate::knowledge_index::summary_from_status(&crate::knowledge_index::current_status()))
     })();
     crate::error_i18n::localize_result(&app, result)
+}
+
+/// 현재 색인 요약을 읽는다. (v0.7: 백그라운드 역색인 상태 기준, 없으면 0 요약)
+#[tauri::command]
+pub fn get_knowledge_index_summary(app: AppHandle) -> Result<KnowledgeIndexSummary, String> {
+    let _ = &app;
+    Ok(crate::knowledge_index::summary_from_status(&crate::knowledge_index::current_status()))
+}
+
+/// v0.6 `knowledge_cache.json`(질문 시점 재스캔 캐시)은 v0.7 `knowledge_index.json`으로 대체되어 남은 파일을 정리한다.
+pub(crate) fn remove_legacy_cache(app_data_dir: &Path) {
+    let legacy = app_data_dir.join(KNOWLEDGE_CACHE_FILE);
+    if legacy.is_file() {
+        let _ = fs::remove_file(&legacy);
+    }
+    let mut tmp = legacy.into_os_string();
+    tmp.push(".tmp");
+    let _ = fs::remove_file(PathBuf::from(tmp));
+}
+
+// -------------------------------------------------------------------
+// v0.7 F47: `--extract-office` 격리 서브프로세스 추출 (⚑V7-1 A안)
+// -------------------------------------------------------------------
+
+/// 격리 추출 CLI 플래그 (main.rs가 단일 인스턴스 획득 이전에 분기)
+pub const EXTRACT_OFFICE_FLAG: &str = "--extract-office";
+/// 격리 추출 프로세스 메모리 상한 (256MB)
+pub(crate) const ISOLATED_MEMORY_LIMIT: usize = 256 * 1024 * 1024;
+/// 격리 추출 프로세스 타임아웃 (15초)
+#[cfg_attr(test, allow(dead_code))]
+pub(crate) const ISOLATED_TIMEOUT: Duration = Duration::from_secs(15);
+/// 격리 추출 표준 출력 최대 수집 바이트 (8MB)
+const MAX_ISOLATED_STDOUT: usize = 8 * 1024 * 1024;
+/// 격리 프로세스 타임아웃·비정상 종료(패닉/OOM) 시 오류 — 지식 색인에서는 `corrupt_isolated`로 기록 (E34)
+pub(crate) const ERR_ISOLATED: &str = "E25:OFFICE_CORRUPT_OR_BOMB:ISOLATED";
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// 격리 추출 결과 JSON (자식 stdout → 부모)
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct IsolatedExtractOutput {
+    pub ok: bool,
+    pub error: String,
+    pub doc_type: String,
+    pub sections: Vec<CachedDocSection>,
+    pub page_or_sheet_count: Option<u32>,
+}
+
+/// `wobble.exe --extract-office <path>` 진입점: 추출 결과 JSON을 stdout에 쓰고 종료 코드를 반환한다.
+/// (0 = 성공, 1 = 추출 오류 JSON, 3 = 파서 패닉 — 부모는 JSON을 우선 해석)
+pub fn run_extract_office_cli(path: &Path) -> i32 {
+    let result = std::panic::catch_unwind(|| extract_from_path(path, MAX_RAG_DOC_CHARS));
+    let (out, code) = match result {
+        Ok(Ok(doc)) => (
+            IsolatedExtractOutput {
+                ok: true,
+                doc_type: doc.doc_type,
+                sections: doc.sections,
+                page_or_sheet_count: doc.page_or_sheet_count,
+                ..Default::default()
+            },
+            0,
+        ),
+        Ok(Err(e)) => (
+            IsolatedExtractOutput {
+                error: e,
+                ..Default::default()
+            },
+            1,
+        ),
+        Err(_) => (
+            IsolatedExtractOutput {
+                error: ERR_CORRUPT.to_string(),
+                ..Default::default()
+            },
+            3,
+        ),
+    };
+    let json = serde_json::to_string(&out).unwrap_or_else(|_| "{}".into());
+    let mut stdout = std::io::stdout().lock();
+    let _ = stdout.write_all(json.as_bytes());
+    let _ = stdout.flush();
+    code
+}
+
+/// 격리 자식 프로세스를 실행하고 stdout을 수집한다.
+/// Windows: `CREATE_NO_WINDOW` + Job Object(`KILL_ON_JOB_CLOSE` + 프로세스 메모리 상한) — 타임아웃 시 Job 일괄 종료 후 회수.
+pub(crate) fn run_isolated_command(
+    mut cmd: Command,
+    timeout: Duration,
+    memory_limit: Option<usize>,
+) -> Result<(Vec<u8>, bool), String> {
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("{ERR_ISOLATED}: 격리 추출 프로세스를 시작할 수 없습니다: {e}"))?;
+    #[cfg(windows)]
+    let job = crate::mcp::ProcessJob::attach_with_memory_limit(&child, memory_limit);
+    #[cfg(not(windows))]
+    let _ = memory_limit;
+    let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+    if let Some(mut out) = child.stdout.take() {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = out.by_ref().take(MAX_ISOLATED_STDOUT as u64).read_to_end(&mut buf);
+            // 상한 초과분은 버려 자식이 파이프 쓰기에서 막히지 않게 한다
+            let _ = std::io::copy(&mut out, &mut std::io::sink());
+            let _ = tx.send(buf);
+        });
+    }
+    if let Some(mut err) = child.stderr.take() {
+        std::thread::spawn(move || {
+            let _ = std::io::copy(&mut err, &mut std::io::sink());
+        });
+    }
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(25)),
+            _ => {
+                #[cfg(windows)]
+                if let Some(job) = &job {
+                    job.terminate();
+                }
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("{ERR_ISOLATED}: 격리 추출 프로세스가 시간 내에 끝나지 않았습니다."));
+            }
+        }
+    };
+    let out = rx.recv_timeout(Duration::from_secs(2)).unwrap_or_default();
+    Ok((out, status.success()))
+}
+
+/// 격리 추출 stdout JSON을 해석한다. (JSON이 없고 비정상 종료면 패닉/OOM으로 보고 `ERR_ISOLATED`)
+pub(crate) fn parse_isolated_output(stdout: &[u8], success: bool) -> Result<ExtractedDoc, String> {
+    match serde_json::from_slice::<IsolatedExtractOutput>(stdout) {
+        Ok(out) if out.ok => Ok(ExtractedDoc {
+            doc_type: out.doc_type,
+            sections: out.sections,
+            page_or_sheet_count: out.page_or_sheet_count,
+        }),
+        Ok(out) if !out.error.is_empty() => Err(out.error),
+        _ if success => Err(format!("{ERR_ISOLATED}: 격리 추출 결과를 해석할 수 없습니다.")),
+        _ => Err(format!("{ERR_ISOLATED}: 격리 추출 프로세스가 비정상 종료되었습니다.")),
+    }
+}
+
+/// 오피스 파일을 격리 서브프로세스에서 추출한다. (형식·용량 E23은 부모에서 먼저 검사)
+/// 단위 테스트에서는 `current_exe()`가 테스트 러너이므로 인프로세스 추출로 대체한다.
+pub(crate) fn extract_isolated(path: &Path, max_chars: usize) -> Result<ExtractedDoc, String> {
+    check_office_file(path)?;
+    #[cfg(test)]
+    {
+        extract_from_path(path, max_chars)
+    }
+    #[cfg(not(test))]
+    {
+        let exe = std::env::current_exe()
+            .map_err(|e| format!("{ERR_ISOLATED}: 격리 추출 프로세스를 시작할 수 없습니다: {e}"))?;
+        let mut cmd = Command::new(exe);
+        cmd.arg(EXTRACT_OFFICE_FLAG).arg(path);
+        let (stdout, success) = run_isolated_command(cmd, ISOLATED_TIMEOUT, Some(ISOLATED_MEMORY_LIMIT))?;
+        let mut doc = parse_isolated_output(&stdout, success)?;
+        clamp_sections(&mut doc.sections, max_chars);
+        if doc.sections.iter().all(|s| s.text.trim().is_empty()) {
+            return Err(ERR_EMPTY.into());
+        }
+        Ok(doc)
+    }
 }
 
 #[cfg(test)]
@@ -1106,6 +1382,107 @@ pub(crate) mod tests {
         // document.xml 없는 docx → 손상
         let no_doc = make_zip(&[("other.xml", b"<a/>")]);
         assert_eq!(extract_from_bytes("docx", &no_doc, 100, ZipLimits::default()).unwrap_err(), ERR_CORRUPT);
+    }
+
+    /// 텍스트 PDF에 페이지와 무관한 FlateDecode 스트림(0x00 반복)을 덧붙인다.
+    fn pdf_with_flate_payloads(text: &str, payload_sizes: &[usize]) -> Vec<u8> {
+        use lopdf::{Document, Stream, dictionary};
+        let mut doc = Document::load_mem(&pdf_bytes(&[text])).unwrap();
+        for &size in payload_sizes {
+            let mut s = Stream::new(dictionary! {}, vec![0u8; size]);
+            s.compress().unwrap();
+            doc.add_object(s);
+        }
+        let mut out = Vec::new();
+        doc.save_to(&mut out).unwrap();
+        out
+    }
+
+    #[test]
+    fn zlib_inflated_len_is_measured_and_capped_r1() {
+        let mut s = lopdf::Stream::new(lopdf::dictionary! {}, vec![b'a'; 5000]);
+        s.compress().unwrap();
+        assert_eq!(zlib_inflated_len_capped(&s.content, 10_000).unwrap(), 5000);
+        assert_eq!(zlib_inflated_len_capped(&s.content, 5000).unwrap(), 5000);
+        assert_eq!(zlib_inflated_len_capped(&s.content, 4999).unwrap_err(), ERR_CORRUPT);
+        // zlib 헤더가 아니거나 비어 있으면 폭탄 판정 대상 아님
+        assert_eq!(zlib_inflated_len_capped(b"hello world", 10).unwrap(), 0);
+        assert_eq!(zlib_inflated_len_capped(b"", 10).unwrap(), 0);
+        // 헤더만 맞고 본문이 손상된 스트림도 panic 없이 판정
+        assert!(zlib_inflated_len_capped(&[0x78, 0x9C, 0xFF, 0xFF, 0x00], 10).is_ok());
+    }
+
+    #[test]
+    fn pdf_flate_bomb_per_stream_and_total_are_blocked_r1() {
+        // 상한 이하 → 정상 추출
+        let ok = pdf_with_flate_payloads("Flate ok page", &[800, 800]);
+        let limits = ZipLimits { entry: 1024, total: 3 * 1024 };
+        let d = extract_from_bytes("pdf", &ok, 100, limits).unwrap();
+        assert!(d.sections[0].text.contains("Flate ok"));
+        // 스트림당 상한 초과 → E25
+        let big = pdf_with_flate_payloads("bomb", &[2048]);
+        assert_eq!(extract_from_bytes("pdf", &big, 100, limits).unwrap_err(), ERR_CORRUPT);
+        // 개별은 상한 이하지만 문서 합계 초과 → E25
+        let many = pdf_with_flate_payloads("bomb", &[900, 900, 900, 900]);
+        assert_eq!(extract_from_bytes("pdf", &many, 100, limits).unwrap_err(), ERR_CORRUPT);
+        // 이미지 XObject(/Subtype /Image)는 텍스트 추출에서 해제되지 않으므로 상한 초과여도 정상 추출 (오탐 방지)
+        let mut img_doc = lopdf::Document::load_mem(&pdf_bytes(&["Image page"])).unwrap();
+        let mut img = lopdf::Stream::new(
+            lopdf::dictionary! { "Type" => "XObject", "Subtype" => "Image", "Width" => 64, "Height" => 32, "BitsPerComponent" => 8, "ColorSpace" => "DeviceGray" },
+            vec![0u8; 2048],
+        );
+        img.compress().unwrap();
+        img_doc.add_object(img);
+        let mut img_pdf = Vec::new();
+        img_doc.save_to(&mut img_pdf).unwrap();
+        let d = extract_from_bytes("pdf", &img_pdf, 100, limits).unwrap();
+        assert!(d.sections[0].text.contains("Image page"));
+        assert!(is_image_stream_dict(b"<< /Subtype\n/Image /Filter /FlateDecode >>"));
+        assert!(is_image_stream_dict(b"<</Subtype/Image>>"));
+        assert!(!is_image_stream_dict(b"<< /Subtype /ImageX >>"));
+        assert!(!is_image_stream_dict(b"<< /Subtype /Form /Filter /FlateDecode >>"));
+        // 기본 상한(스트림당 20MB): 21MB 0x00 스트림(압축 시 수십 KB) → E25
+        let default_bomb = pdf_with_flate_payloads("bomb", &[(MAX_XML_ENTRY_BYTES + 1024 * 1024) as usize]);
+        assert!((default_bomb.len() as u64) < MAX_OFFICE_FILE_BYTES);
+        assert_eq!(
+            extract_from_bytes("pdf", &default_bomb, 100, ZipLimits::default()).unwrap_err(),
+            ERR_CORRUPT
+        );
+    }
+
+    #[test]
+    fn pdf_panic_is_recovered_as_e25_and_corrupt_pdfs_do_not_crash_r1() {
+        // catch_unwind: 내부 panic → E25 손상으로 복구 (앱 종료 없음)
+        let r: Result<(), String> = guard_pdf_panic(|| panic!("lopdf 내부 panic 모사"));
+        assert_eq!(r.unwrap_err(), ERR_CORRUPT);
+        // 정상 결과·일반 오류는 그대로 통과
+        assert_eq!(guard_pdf_panic(|| Ok::<u8, String>(7)).unwrap(), 7);
+        assert_eq!(guard_pdf_panic(|| Err::<u8, String>(ERR_EMPTY.into())).unwrap_err(), ERR_EMPTY);
+
+        // 손상 PDF 변형: 잘린 파일 / 깨진 xref·trailer / 헤더만 / 무작위 바이트 → 모두 E25, panic 없음
+        let valid = pdf_bytes(&["Corruption test page"]);
+        let mut cases: Vec<Vec<u8>> = vec![
+            valid[..valid.len() / 2].to_vec(),
+            valid[..valid.len() - 40].to_vec(),
+            b"%PDF-1.7\n".to_vec(),
+            b"%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\nxref\n0 9999999\ntrailer << /Root 1 0 R /Size -5 >>\nstartxref\n999999999\n%%EOF".to_vec(),
+            b"%PDF-1.4\n1 0 obj << /Length 999999 /Filter /FlateDecode >>\nstream\n\x78\x9c\xff\xff\nendstream endobj\n%%EOF".to_vec(),
+        ];
+        let mut seed = 0x9E37_79B9u32;
+        let mut noise = b"%PDF-1.5\n".to_vec();
+        for _ in 0..4096 {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            noise.push(seed as u8);
+        }
+        cases.push(noise);
+        for (i, bytes) in cases.iter().enumerate() {
+            match extract_from_bytes("pdf", bytes, 100, ZipLimits::default()) {
+                Ok(d) => panic!("case {i}: 손상 PDF가 추출에 성공함 ({} 섹션)", d.sections.len()),
+                Err(e) => assert!(e.starts_with("E25:"), "case {i}: {e}"),
+            }
+        }
     }
 
     #[test]

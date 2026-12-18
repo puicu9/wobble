@@ -33,9 +33,15 @@ const PET_KINDS: [&str; 7] = ["cat", "dog", "rabbit", "bear", "fox", "panda", "i
 const PET_ACCESSORIES: [&str; 5] = ["none", "glasses", "beret", "muffler", "headset"];
 const AI_ROLES: [&str; 5] = ["general", "dev", "writer", "tutor", "coach"];
 const WELLNESS_INTERVALS: [u32; 4] = [0, 30, 45, 60];
-const MAX_CUSTOM_SKILLS: usize = 4;
+/// v0.7 F51: Pro 커스텀 스킬 최대 12개 (v0.6 4개에서 상향)
+pub(crate) const MAX_CUSTOM_SKILLS: usize = 12;
+/// v0.7 F51: Free가 팩 가져오기로 보유할 수 있는 스킬 상한
+pub(crate) const FREE_IMPORT_SKILLS: usize = 4;
 const MAX_SKILL_LABEL_LEN: usize = 20;
-const MAX_SKILL_PROMPT_LEN: usize = 500;
+/// v0.7 F51: 스킬 프롬프트 최대 2,000자 (v0.6 500자에서 상향)
+const MAX_SKILL_PROMPT_LEN: usize = 2_000;
+/// v0.7 F51: 스킬 카테고리 최대 24자
+const MAX_SKILL_CATEGORY_LEN: usize = 24;
 const MAX_TODOS: usize = 30;
 const MAX_TODO_TEXT_LEN: usize = 120;
 const HOTSPOTS: [&str; 2] = ["center", "top-left"];
@@ -338,23 +344,15 @@ impl PetSettings {
     }
 }
 
-/// 사용자 정의 AI 퀵 스킬 칩 항목 (최대 4개, Pro 전용)
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// 사용자 정의 AI 퀵 스킬 칩 항목 (v0.7: Pro 최대 12개 · 프롬프트 2,000자 · 카테고리)
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CustomSkill {
     pub id: String,
     pub label: String,
     pub prompt: String,
-}
-
-impl Default for CustomSkill {
-    fn default() -> Self {
-        Self {
-            id: String::new(),
-            label: String::new(),
-            prompt: String::new(),
-        }
-    }
+    /// v0.7 F51: 카테고리 (기본 "", 최대 24자)
+    pub category: String,
 }
 
 /// 지원 AI 프로바이더 5종 (v0.5: `openai_compat` 추가)
@@ -370,8 +368,14 @@ pub const DEFAULT_OLLAMA_BASE_URL: &str = "http://localhost:11434";
 // v0.6 F43: 로컬 MCP(stdio) 서버 설정
 // ===================================================================
 
-/// MCP 서버 최대 등록 개수 (Free 1 / Pro 3 — 런타임 투영은 `mcp_server_limit`)
-pub const MAX_MCP_SERVERS: usize = 3;
+/// MCP 서버 최대 등록 개수 (v0.7: 로컬 stdio 3 + 원격 http 2 = 5슬롯 — 런타임 투영은 `mcp_server_limit`)
+pub const MAX_MCP_SERVERS: usize = 5;
+/// v0.7 F50: 로컬 stdio 서버 최대 개수 (Pro)
+pub const MAX_MCP_STDIO_SERVERS: usize = 3;
+/// v0.7 F50: 원격 Streamable HTTP 서버 최대 개수 (Pro)
+pub const MAX_MCP_HTTP_SERVERS: usize = 2;
+/// v0.7 F50: 원격 MCP 엔드포인트 URL 최대 길이
+pub const MAX_MCP_URL_CHARS: usize = 512;
 /// MCP 서버 이름 최대 길이
 pub const MAX_MCP_NAME_CHARS: usize = 32;
 /// MCP 실행 명령 최대 길이
@@ -380,14 +384,19 @@ pub const MAX_MCP_COMMAND_CHARS: usize = 260;
 pub const MAX_MCP_ARGS: usize = 16;
 pub const MAX_MCP_ENV: usize = 16;
 
-/// 엔타이틀먼트별 MCP 서버 사용 개수 (Free 1 / Pro 3)
+/// 엔타이틀먼트별 로컬 stdio MCP 서버 사용 개수 (Free 1 / Pro 3)
 pub fn mcp_server_limit(is_pro: bool) -> usize {
-    if is_pro { MAX_MCP_SERVERS } else { 1 }
+    if is_pro { MAX_MCP_STDIO_SERVERS } else { 1 }
 }
 
-/// 엔타이틀먼트별 MCP 도구 호출 최대 라운드 (Free 1 / Pro 3)
+/// v0.7 F50: 엔타이틀먼트별 원격 Streamable HTTP MCP 서버 사용 개수 (Free 0 / Pro 2)
+pub fn mcp_remote_server_limit(is_pro: bool) -> usize {
+    if is_pro { MAX_MCP_HTTP_SERVERS } else { 0 }
+}
+
+/// 엔타이틀먼트별 MCP 도구 호출 최대 라운드 (v0.7: Free 1 / Pro 5)
 pub fn mcp_max_rounds(is_pro: bool) -> u32 {
-    if is_pro { 3 } else { 1 }
+    if is_pro { 5 } else { 1 }
 }
 
 /// 저장/런타임 MCP 환경변수 (`is_secret`이면 디스크 "dpapi:...", 메모리 평문 — Debug 마스킹 V26)
@@ -444,17 +453,27 @@ impl std::fmt::Debug for McpEnvVarInput {
     }
 }
 
-/// 저장/런타임 MCP 서버 설정 (Debug는 env 마스킹 수동 구현)
+/// v0.7 F50: MCP 전송 방식 2종
+pub const MCP_TRANSPORTS: [&str; 2] = ["stdio", "http"];
+
+/// 저장/런타임 MCP 서버 설정 (Debug는 env·Bearer 토큰 마스킹 수동 구현 — V26)
+/// v0.7: `transport`가 비어 있거나 "http"가 아니면 stdio로 취급한다(v0.6 settings.json 하위 호환).
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct StoredMcpServerConfig {
     pub id: String,
     pub name: String,
     pub enabled: bool,
+    /// v0.7 F50: "stdio" | "http"
+    pub transport: String,
     pub command: String,
     pub args: Vec<String>,
     pub cwd: Option<String>,
     pub env: Vec<StoredMcpEnvVar>,
+    /// v0.7 F50: 원격 Streamable HTTP 엔드포인트 (https:// 필수, localhost 예외)
+    pub endpoint_url: String,
+    /// v0.7 F50: 원격 Bearer 토큰 (디스크 "dpapi:...", 메모리 평문 — V26)
+    pub auth_token: String,
 }
 
 impl std::fmt::Debug for StoredMcpServerConfig {
@@ -463,21 +482,38 @@ impl std::fmt::Debug for StoredMcpServerConfig {
             .field("id", &self.id)
             .field("name", &self.name)
             .field("enabled", &self.enabled)
+            .field("transport", &self.transport_kind())
             .field("command", &self.command)
             .field("args", &self.args)
             .field("cwd", &self.cwd)
             .field("env", &self.env)
+            .field("endpoint_url", &self.endpoint_url)
+            .field("auth_token", &mask_api_key(&self.auth_token))
             .finish()
     }
 }
 
 impl StoredMcpServerConfig {
-    /// UI 조회 뷰로 변환한다. (시크릿 값은 `mask_api_key`만 반환 — V26)
+    /// 정규화된 전송 방식 ("http" 외에는 모두 "stdio")
+    pub fn transport_kind(&self) -> &'static str {
+        if self.transport.trim().eq_ignore_ascii_case("http") { "http" } else { "stdio" }
+    }
+
+    /// 원격 Streamable HTTP 서버 여부
+    pub fn is_http(&self) -> bool {
+        self.transport_kind() == "http"
+    }
+
+    /// UI 조회 뷰로 변환한다. (시크릿 값·Bearer 토큰은 `mask_api_key`만 반환 — V26)
     pub fn to_view(&self) -> McpServerConfigView {
         McpServerConfigView {
             id: self.id.clone(),
             name: self.name.clone(),
             enabled: self.enabled,
+            transport: self.transport_kind().to_string(),
+            endpoint_url: self.endpoint_url.clone(),
+            has_auth_token: !self.auth_token.is_empty(),
+            auth_token_masked: mask_api_key(&self.auth_token),
             command: self.command.clone(),
             args: self.args.clone(),
             cwd: self.cwd.clone(),
@@ -505,23 +541,56 @@ pub struct McpServerConfigView {
     pub id: String,
     pub name: String,
     pub enabled: bool,
+    /// v0.7 F50: "stdio" | "http"
+    pub transport: String,
     pub command: String,
     pub args: Vec<String>,
     pub cwd: Option<String>,
     pub env: Vec<McpEnvVarView>,
+    /// v0.7 F50: 원격 엔드포인트
+    pub endpoint_url: String,
+    /// v0.7 F50: Bearer 토큰 등록 여부 (평문 미노출 — V26)
+    pub has_auth_token: bool,
+    pub auth_token_masked: String,
 }
 
 /// UI 수정/테스트용 MCP 서버 설정 (`test_mcp_server`·`save_ai_settings` 공용)
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+/// Debug는 `auth_token_update` 마스킹 수동 구현 (V26)
+#[derive(Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct McpServerConfigInput {
     pub id: String,
     pub name: String,
     pub enabled: bool,
+    /// v0.7 F50: 생략 시 "stdio"
+    pub transport: Option<String>,
     pub command: String,
     pub args: Vec<String>,
     pub cwd: Option<String>,
     pub env: Vec<McpEnvVarInput>,
+    /// v0.7 F50: 원격 엔드포인트 (http 전용)
+    pub endpoint_url: Option<String>,
+    /// v0.7 F50: None/공백이면 기존 DPAPI 토큰 유지
+    pub auth_token_update: Option<String>,
+    pub clear_auth_token: bool,
+}
+
+impl std::fmt::Debug for McpServerConfigInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("McpServerConfigInput")
+            .field("id", &self.id)
+            .field("name", &self.name)
+            .field("enabled", &self.enabled)
+            .field("transport", &self.transport)
+            .field("command", &self.command)
+            .field("args", &self.args)
+            .field("cwd", &self.cwd)
+            .field("env", &self.env)
+            .field("endpoint_url", &self.endpoint_url)
+            .field("auth_token_update", &self.auth_token_update.as_deref().map(mask_api_key))
+            .field("clear_auth_token", &self.clear_auth_token)
+            .finish()
+    }
 }
 
 /// MCP 서버 입력을 기존 저장값(같은 id)과 병합한다. (미입력 시크릿은 기존 DPAPI 값 유지)
@@ -553,21 +622,60 @@ pub fn merge_mcp_server_input(
             }
         })
         .collect();
+    let auth_token = if input.clear_auth_token {
+        String::new()
+    } else if let Some(t) = input.auth_token_update.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+        t.to_string()
+    } else {
+        prev.map(|p| p.auth_token.clone()).unwrap_or_default()
+    };
+    let transport = input
+        .transport
+        .as_deref()
+        .map(|t| t.trim().to_ascii_lowercase())
+        .filter(|t| t == "http")
+        .unwrap_or_else(|| "stdio".to_string());
     StoredMcpServerConfig {
         id: input.id.trim().to_string(),
         name: input.name,
         enabled: input.enabled,
+        transport,
         command: input.command,
         args: input.args,
         cwd: input.cwd,
         env,
+        endpoint_url: input.endpoint_url.unwrap_or_default().trim().to_string(),
+        auth_token,
     }
+}
+
+/// v0.7 F50: 원격 MCP 엔드포인트 URL 검증 — `https://` 필수, `http://localhost`·`http://127.0.0.1`만 예외 (그 외 E21)
+pub fn validate_mcp_endpoint_url(url: &str) -> Result<(), String> {
+    let trimmed = url.trim();
+    if trimmed.is_empty()
+        || trimmed.chars().count() > MAX_MCP_URL_CHARS
+        || trimmed.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err("E21:INVALID_ENDPOINT_URL".into());
+    }
+    validate_compat_base_url(trimmed)
 }
 
 /// MCP 서버 설정 1건을 검증한다. (빈 이름/명령·길이·개수 초과 E26)
 pub(crate) fn validate_mcp_server(server: &StoredMcpServerConfig) -> Result<(), String> {
     const ERR: &str = "E26:MCP_INVALID_CONFIG";
     let name_len = server.name.trim().chars().count();
+    let transport = server.transport.trim();
+    if !transport.is_empty() && !MCP_TRANSPORTS.iter().any(|t| t.eq_ignore_ascii_case(transport)) {
+        return Err(ERR.into());
+    }
+    // v0.7 F50: 원격 Streamable HTTP 서버는 명령 대신 엔드포인트 URL을 검증한다 (외부 평문 http:// E21)
+    if server.is_http() {
+        if !(1..=MAX_MCP_NAME_CHARS).contains(&name_len) {
+            return Err(ERR.into());
+        }
+        return validate_mcp_endpoint_url(&server.endpoint_url);
+    }
     let cmd_len = server.command.trim().chars().count();
     if !(1..=MAX_MCP_NAME_CHARS).contains(&name_len) || !(1..=MAX_MCP_COMMAND_CHARS).contains(&cmd_len) {
         return Err(ERR.into());
@@ -795,29 +903,55 @@ impl std::fmt::Debug for VoiceSettingsUpdateInput {
 // v0.6 F45: 다단계 AX 워크플로우
 // ===================================================================
 
-/// 커스텀 워크플로우 최대 개수 (Pro)
-pub const MAX_AX_WORKFLOWS: usize = 4;
-/// 허용 단계 종류 5종
-pub const AX_STEP_KINDS: [&str; 5] = ["ai_prompt", "extract_todos", "save_note", "send_webhook", "copy_clipboard"];
+/// 커스텀 워크플로우 최대 개수 (v0.7 Pro 12개)
+pub const MAX_AX_WORKFLOWS: usize = 12;
+/// 허용 단계 종류 8종 (v0.7 F51: knowledge_search · mcp_tool · ocr_file 추가)
+pub const AX_STEP_KINDS: [&str; 8] = [
+    "ai_prompt",
+    "extract_todos",
+    "save_note",
+    "send_webhook",
+    "copy_clipboard",
+    "knowledge_search",
+    "mcp_tool",
+    "ocr_file",
+];
+/// v0.7 F51: 단계 수 상한 (Free 런타임 3 / Pro 5)
+pub const MAX_WORKFLOW_STEPS: usize = 5;
 const MAX_WORKFLOW_NAME_CHARS: usize = 24;
 const MAX_WORKFLOW_DESC_CHARS: usize = 80;
 const MAX_STEP_LABEL_CHARS: usize = 24;
-const MAX_STEP_PROMPT_CHARS: usize = 1_500;
+/// v0.7 F51: 단계 프롬프트·MCP 인자 템플릿 최대 2,000자 (v0.6 1,500자에서 상향)
+const MAX_STEP_PROMPT_CHARS: usize = 2_000;
+/// v0.7 F51: 지식 검색어·OCR 경로 등 보조 필드 최대 길이
+const MAX_STEP_AUX_CHARS: usize = 520;
 
 /// 워크플로우 단계 1개
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AxWorkflowStep {
-    /// "ai_prompt" | "extract_todos" | "save_note" | "send_webhook" | "copy_clipboard"
+    /// `AX_STEP_KINDS` 8종 중 하나
     pub kind: String,
     /// 최대 24자
     pub label: String,
-    /// 최대 1,500자 ("{{input}}" 치환)
+    /// 최대 2,000자 (변수 6종 치환)
     pub prompt_template: Option<String>,
     pub note_profile: Option<String>,
+    /// v0.7 F51: knowledge_search 검색어 (생략 시 {{input}})
+    pub knowledge_query: Option<String>,
+    /// v0.7 F51: mcp_tool 대상 서버 ID
+    pub mcp_server_id: Option<String>,
+    /// v0.7 F51: mcp_tool 도구 이름
+    pub mcp_tool_name: Option<String>,
+    /// v0.7 F51: mcp_tool JSON 인자 템플릿
+    pub mcp_args_template: Option<String>,
+    /// v0.7 F51: ocr_file 파일 경로 (생략 시 {{file}})
+    pub ocr_file_path: Option<String>,
+    /// v0.7 F51: 외부 팩에서 유입된 웹훅/MCP 단계는 기본 true(비활성) — 사용자가 직접 활성화
+    pub disabled_by_import: bool,
 }
 
-/// 다단계 AX 워크플로우 (2..=3단계 고정)
+/// 다단계 AX 워크플로우 (v0.7: 2..=5단계, Free 런타임 상한 3단계)
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AxWorkflow {
@@ -827,12 +961,25 @@ pub struct AxWorkflow {
     /// 최대 80자
     pub description: String,
     pub steps: Vec<AxWorkflowStep>,
+    /// v0.7 F51: Pro 전역 단축키 (E19 충돌 검증)
+    pub shortcut: Option<String>,
+    /// v0.7 F51: Pro 브리핑 스케줄러 연결 (기본 false)
+    pub schedule_enabled: bool,
+    /// v0.7 F51: "HH:MM" (비어 있으면 daily_briefing_time 공유)
+    pub schedule_time: Option<String>,
 }
 
-/// 커스텀 워크플로우 목록을 검증한다. (최대 4개, 2~3단계, 허용 5종, 길이 상한 — 위반 시 E29)
+impl AxWorkflow {
+    /// 정리된 전역 단축키 (빈 값이면 None)
+    pub fn shortcut_key(&self) -> Option<&str> {
+        self.shortcut.as_deref().map(str::trim).filter(|s| !s.is_empty())
+    }
+}
+
+/// 커스텀 워크플로우 목록을 검증한다. (최대 12개, 2~5단계, 허용 8종, 길이 상한 — 위반 시 E29)
 pub(crate) fn validate_ax_workflows(workflows: &[AxWorkflow]) -> Result<(), String> {
     if workflows.len() > MAX_AX_WORKFLOWS {
-        return Err("E29:WORKFLOWS_MAX_4".into());
+        return Err("E29:WORKFLOWS_MAX_12".into());
     }
     let mut ids: Vec<&str> = Vec::new();
     for wf in workflows {
@@ -840,9 +987,14 @@ pub(crate) fn validate_ax_workflows(workflows: &[AxWorkflow]) -> Result<(), Stri
         let name_len = wf.name.trim().chars().count();
         if !(1..=MAX_WORKFLOW_NAME_CHARS).contains(&name_len)
             || wf.description.trim().chars().count() > MAX_WORKFLOW_DESC_CHARS
-            || !(2..=3).contains(&wf.steps.len())
+            || !(2..=MAX_WORKFLOW_STEPS).contains(&wf.steps.len())
         {
             return Err(ERR.into());
+        }
+        if let Some(t) = wf.schedule_time.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+            if !is_valid_hhmm(t) {
+                return Err(ERR.into());
+            }
         }
         if !wf.id.is_empty() {
             if ids.contains(&wf.id.as_str()) {
@@ -856,17 +1008,310 @@ pub(crate) fn validate_ax_workflows(workflows: &[AxWorkflow]) -> Result<(), Stri
             {
                 return Err(ERR.into());
             }
-            let prompt_len = step
-                .prompt_template
-                .as_deref()
-                .map(|p| p.trim().chars().count())
-                .unwrap_or(0);
+            let len_of = |v: &Option<String>| v.as_deref().map(|p| p.trim().chars().count()).unwrap_or(0);
+            let prompt_len = len_of(&step.prompt_template);
             if prompt_len > MAX_STEP_PROMPT_CHARS || (step.kind == "ai_prompt" && prompt_len == 0) {
                 return Err(ERR.into());
+            }
+            if len_of(&step.mcp_args_template) > MAX_STEP_PROMPT_CHARS
+                || len_of(&step.knowledge_query) > MAX_STEP_AUX_CHARS
+                || len_of(&step.ocr_file_path) > MAX_STEP_AUX_CHARS
+                || len_of(&step.mcp_server_id) > 64
+                || len_of(&step.mcp_tool_name) > 128
+            {
+                return Err(ERR.into());
+            }
+            if step.kind == "mcp_tool" && (len_of(&step.mcp_server_id) == 0 || len_of(&step.mcp_tool_name) == 0) {
+                return Err(ERR.into());
+            }
+            if let Some(args) = step.mcp_args_template.as_deref().map(str::trim).filter(|a| !a.is_empty()) {
+                // 변수 치환 전 템플릿은 `{{...}}` 자리표시자를 포함할 수 있으므로 문자열 리터럴로 감싼 JSON 형태만 확인
+                if !args.starts_with('{') || !args.ends_with('}') {
+                    return Err(ERR.into());
+                }
             }
         }
     }
     Ok(())
+}
+
+// ===================================================================
+// v0.7 F48: 멀티 프로바이더 스마트 라우팅 & 프라이버시
+// ===================================================================
+
+/// 프라이버시 모드 3종
+pub const PRIVACY_MODES: [&str; 3] = ["standard", "local_preferred", "local_only"];
+/// 라우팅 체인 최대 길이 (Pro 3 = 2단계 폴백)
+pub const MAX_ROUTING_CHAIN: usize = 3;
+/// Free 런타임 체인 길이 (2 = 1단계 폴백)
+pub const FREE_ROUTING_CHAIN: usize = 2;
+/// 긴 컨텍스트 라우팅 기본 기준 (12,000자)
+pub const DEFAULT_LONG_CONTEXT_THRESHOLD: u32 = 12_000;
+
+/// 라우팅 체인 항목 (model이 빈 문자열이면 provider_configs[provider].model 사용)
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RoutingChainEntry {
+    pub provider: String,
+    pub model: String,
+    pub enabled: bool,
+}
+
+/// Pro 작업별 라우팅 규칙 (비Pro는 비파괴 보존·런타임 무시 — V30)
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RoutingRules {
+    pub vision_provider: Option<String>,
+    pub vision_model: Option<String>,
+    pub long_context_provider: Option<String>,
+    pub long_context_model: Option<String>,
+    pub long_context_threshold_chars: u32,
+    /// E24 시크릿 감지 시 로컬 Ollama 최우선 (기본 true)
+    pub secret_force_local_ollama: bool,
+}
+
+impl Default for RoutingRules {
+    fn default() -> Self {
+        Self {
+            vision_provider: None,
+            vision_model: None,
+            long_context_provider: None,
+            long_context_model: None,
+            long_context_threshold_chars: DEFAULT_LONG_CONTEXT_THRESHOLD,
+            secret_force_local_ollama: true,
+        }
+    }
+}
+
+/// 라우팅 & 프라이버시 설정
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AiRoutingSettings {
+    /// "standard" | "local_preferred" | "local_only"
+    pub privacy_mode: String,
+    /// 로컬 실패 시 클라우드 자동 폴백 허용 (기본 false — ⚑V7-4 A안)
+    pub allow_cloud_fallback: bool,
+    /// 최대 3개 (Free 런타임 2개)
+    pub chain: Vec<RoutingChainEntry>,
+    pub rules: RoutingRules,
+    /// Pro 전용 12메시지 초과 히스토리 로컬 압축 (기본 false)
+    pub compact_history_enabled: bool,
+}
+
+impl Default for AiRoutingSettings {
+    fn default() -> Self {
+        Self {
+            privacy_mode: "standard".into(),
+            allow_cloud_fallback: false,
+            chain: Vec::new(),
+            rules: RoutingRules::default(),
+            compact_history_enabled: false,
+        }
+    }
+}
+
+impl AiRoutingSettings {
+    fn normalized(mut self) -> Self {
+        let mode = self.privacy_mode.trim().to_ascii_lowercase();
+        self.privacy_mode = if PRIVACY_MODES.contains(&mode.as_str()) { mode } else { "standard".into() };
+        let mut chain: Vec<RoutingChainEntry> = Vec::new();
+        for mut e in self.chain.into_iter() {
+            e.provider = e.provider.trim().to_ascii_lowercase();
+            e.model = e.model.trim().chars().take(128).collect();
+            if AI_PROVIDERS.contains(&e.provider.as_str()) {
+                chain.push(e);
+            }
+        }
+        chain.truncate(MAX_ROUTING_CHAIN);
+        self.chain = chain;
+        let norm_provider = |p: Option<String>| {
+            p.map(|v| v.trim().to_ascii_lowercase())
+                .filter(|v| AI_PROVIDERS.contains(&v.as_str()))
+        };
+        let norm_model = |m: Option<String>| {
+            m.map(|v| v.trim().chars().take(128).collect::<String>()).filter(|v| !v.is_empty())
+        };
+        self.rules.vision_provider = norm_provider(self.rules.vision_provider.take());
+        self.rules.vision_model = norm_model(self.rules.vision_model.take());
+        self.rules.long_context_provider = norm_provider(self.rules.long_context_provider.take());
+        self.rules.long_context_model = norm_model(self.rules.long_context_model.take());
+        self.rules.long_context_threshold_chars = if self.rules.long_context_threshold_chars == 0 {
+            DEFAULT_LONG_CONTEXT_THRESHOLD
+        } else {
+            self.rules.long_context_threshold_chars.clamp(1_000, 500_000)
+        };
+        self
+    }
+
+    /// 로컬 전용 모드 여부
+    pub fn is_local_only(&self) -> bool {
+        self.privacy_mode == "local_only"
+    }
+}
+
+/// 엔타이틀먼트별 체인 사용 길이 (Free 2 / Pro 3)
+pub fn routing_chain_limit(is_pro: bool) -> usize {
+    if is_pro { MAX_ROUTING_CHAIN } else { FREE_ROUTING_CHAIN }
+}
+
+/// 비Pro 런타임 라우팅 투영 (체인 2개·규칙 무시·압축 OFF) — 저장 데이터는 비파괴 보존 (V30)
+pub fn effective_routing(routing: &AiRoutingSettings, is_pro: bool) -> AiRoutingSettings {
+    let mut r = routing.clone();
+    r.chain.truncate(routing_chain_limit(is_pro));
+    if !is_pro {
+        r.rules = RoutingRules {
+            secret_force_local_ollama: false,
+            ..RoutingRules::default()
+        };
+        r.compact_history_enabled = false;
+    }
+    r
+}
+
+/// URL 호스트가 이 PC(localhost · 127.0.0.1 · [::1])인지 확인한다.
+pub fn is_loopback_url(url: &str) -> bool {
+    crate::ai::parse_http_url(url)
+        .map(|(_, host, _, _)| {
+            let h = host.trim().trim_matches(|c| c == '[' || c == ']').to_ascii_lowercase();
+            h == "localhost" || h == "127.0.0.1" || h == "::1"
+        })
+        .unwrap_or(false)
+}
+
+/// 프로바이더·엔드포인트가 로컬 실행 대상인지 판별한다. (Ollama·openai_compat은 loopback 호스트일 때만 로컬)
+pub fn is_local_endpoint(provider: &str, base_url: &str) -> bool {
+    match provider {
+        "ollama" => {
+            let url = if base_url.trim().is_empty() { DEFAULT_OLLAMA_BASE_URL } else { base_url };
+            is_loopback_url(url)
+        }
+        "openai_compat" => is_loopback_url(base_url),
+        _ => false,
+    }
+}
+
+/// `local_only` 모드에서 원격 전송을 차단한다. (E30 — 원격 LLM·STT·웹훅·원격 MCP 공통 게이트)
+pub fn enforce_privacy_mode(ai_settings: &AiSettings, is_remote: bool) -> Result<(), String> {
+    if is_remote && ai_settings.routing.is_local_only() {
+        return Err("E30:LOCAL_ONLY_BLOCKED".into());
+    }
+    Ok(())
+}
+
+// ===================================================================
+// v0.7 F49: 비침습 앱 인식 · 로컬 OCR 설정
+// ===================================================================
+
+/// 사용자 앱 프로필 최대 개수 (Pro)
+pub const MAX_APP_PROFILES: usize = 10;
+/// 사용자 추가 차단 exe 최대 개수
+pub const MAX_APP_BLOCKLIST: usize = 30;
+/// OCR 언어 선택지
+pub const OCR_LANGS: [&str; 3] = ["auto", "ko-KR", "en-US"];
+
+/// 앱 컨텍스트 프로필 (내장 5종 + Pro 사용자 프로필)
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppContextProfile {
+    pub id: String,
+    /// 소문자 exe명 (예: ["code.exe"])
+    pub exe_names: Vec<String>,
+    pub display_name: String,
+    pub recommended_role: String,
+    /// 최대 2개
+    pub recommended_skill_ids: Vec<String>,
+    pub builtin: bool,
+}
+
+/// 앱 인식 설정 (기본 OFF — ⚑V7-8 A안)
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppContextSettings {
+    pub enabled: bool,
+    pub custom_profiles: Vec<AppContextProfile>,
+    pub user_blocklist: Vec<String>,
+}
+
+/// exe명 정규화 (경로 제거·소문자·공백 제거)
+pub(crate) fn normalize_exe_name(raw: &str) -> String {
+    let t = raw.trim().trim_matches('"');
+    let base = t.rsplit(['\\', '/']).next().unwrap_or(t);
+    base.trim().to_lowercase()
+}
+
+impl AppContextSettings {
+    pub(crate) fn normalized(mut self) -> Self {
+        let mut block: Vec<String> = Vec::new();
+        for b in &self.user_blocklist {
+            let n = normalize_exe_name(b);
+            if !n.is_empty() && n.chars().count() <= 64 && !block.contains(&n) {
+                block.push(n);
+            }
+        }
+        block.truncate(MAX_APP_BLOCKLIST);
+        self.user_blocklist = block;
+        let mut used: Vec<String> = Vec::new();
+        for (idx, p) in self.custom_profiles.iter_mut().enumerate() {
+            p.id = p.id.trim().to_string();
+            if p.id.is_empty() || used.contains(&p.id) {
+                p.id = format!("app_{}", idx + 1);
+            }
+            used.push(p.id.clone());
+            p.builtin = false;
+            p.display_name = p.display_name.trim().chars().take(32).collect();
+            let mut exes: Vec<String> = Vec::new();
+            for e in &p.exe_names {
+                let n = normalize_exe_name(e);
+                if !n.is_empty() && n.chars().count() <= 64 && !exes.contains(&n) {
+                    exes.push(n);
+                }
+            }
+            exes.truncate(8);
+            p.exe_names = exes;
+            let role = p.recommended_role.trim().to_ascii_lowercase();
+            p.recommended_role = if AI_ROLES.contains(&role.as_str()) { role } else { "general".into() };
+            p.recommended_skill_ids = p
+                .recommended_skill_ids
+                .iter()
+                .map(|s| s.trim().chars().take(64).collect::<String>())
+                .filter(|s| !s.is_empty())
+                .take(2)
+                .collect();
+        }
+        self.custom_profiles.truncate(MAX_APP_PROFILES);
+        self
+    }
+}
+
+/// 로컬 OCR 설정
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OcrSettings {
+    /// Pro 전용 지식 폴더 스캔 PDF 백그라운드 OCR (기본 false)
+    pub bg_folder_ocr_enabled: bool,
+    /// "auto" | "ko-KR" | "en-US"
+    pub preferred_lang: String,
+}
+
+impl Default for OcrSettings {
+    fn default() -> Self {
+        Self {
+            bg_folder_ocr_enabled: false,
+            preferred_lang: "auto".into(),
+        }
+    }
+}
+
+impl OcrSettings {
+    fn normalized(mut self) -> Self {
+        let lang = self.preferred_lang.trim();
+        self.preferred_lang = OCR_LANGS
+            .iter()
+            .find(|l| l.eq_ignore_ascii_case(lang))
+            .map(|l| l.to_string())
+            .unwrap_or_else(|| "auto".into());
+        self
+    }
 }
 
 /// 내부 저장/런타임 전용 프로바이더 설정 (디스크: api_key는 "dpapi:...", 메모리: 복호화 평문)
@@ -940,8 +1385,16 @@ pub struct AiSettings {
     pub mcp_servers: Vec<StoredMcpServerConfig>,
     /// v0.6 F44: 음성(STT/TTS) 설정
     pub voice: StoredVoiceSettings,
-    /// v0.6 F45: 커스텀 AX 워크플로우 (Pro 최대 4개)
+    /// v0.6 F45: 커스텀 AX 워크플로우 (v0.7 Pro 최대 12개)
     pub ax_workflows: Vec<AxWorkflow>,
+    /// v0.7 F48: 스마트 라우팅 & 프라이버시
+    pub routing: AiRoutingSettings,
+    /// v0.7 F49: 비침습 앱 인식
+    pub app_context: AppContextSettings,
+    /// v0.7 F49: OS 내장 로컬 OCR
+    pub ocr: OcrSettings,
+    /// v0.7 F47: (Pro 선택) 로컬 Ollama 임베딩 재순위 (기본 false)
+    pub knowledge_ollama_embed: bool,
 
     // --- v0.4 레거시 마이그레이션 전용 (역직렬화 시에만 읽고, 저장 시 직렬화 제외) ---
     #[serde(skip_serializing)]
@@ -992,6 +1445,10 @@ impl std::fmt::Debug for AiSettings {
             .field("mcp_servers", &self.mcp_servers)
             .field("voice", &self.voice)
             .field("ax_workflows", &self.ax_workflows.len())
+            .field("routing", &self.routing)
+            .field("app_context", &self.app_context)
+            .field("ocr", &self.ocr)
+            .field("knowledge_ollama_embed", &self.knowledge_ollama_embed)
             .field("legacy_api_key", &mask_api_key(&self.api_key))
             .finish_non_exhaustive()
     }
@@ -1020,6 +1477,11 @@ pub struct AiSettingsView {
     pub mcp_servers: Vec<McpServerConfigView>,
     pub voice: VoiceSettingsView,
     pub ax_workflows: Vec<AxWorkflow>,
+    /// v0.7 F48~F49
+    pub routing: AiRoutingSettings,
+    pub app_context: AppContextSettings,
+    pub ocr: OcrSettings,
+    pub knowledge_ollama_embed: bool,
 }
 
 /// save_ai_settings / test_ai_connection / list_ai_models 입력 DTO
@@ -1045,6 +1507,11 @@ pub struct AiSettingsUpdateInput {
     pub mcp_servers: Option<Vec<McpServerConfigInput>>,
     pub voice: Option<VoiceSettingsUpdateInput>,
     pub ax_workflows: Option<Vec<AxWorkflow>>,
+    /// v0.7: None(필드 생략)이면 기존 값 보존 — 부분 저장 시 데이터 소실 원천 차단
+    pub routing: Option<AiRoutingSettings>,
+    pub app_context: Option<AppContextSettings>,
+    pub ocr: Option<OcrSettings>,
+    pub knowledge_ollama_embed: Option<bool>,
 }
 
 impl Default for AiSettingsUpdateInput {
@@ -1068,6 +1535,10 @@ impl Default for AiSettingsUpdateInput {
             mcp_servers: None,
             voice: None,
             ax_workflows: None,
+            routing: None,
+            app_context: None,
+            ocr: None,
+            knowledge_ollama_embed: None,
         }
     }
 }
@@ -1110,6 +1581,10 @@ impl Default for AiSettings {
             mcp_servers: Vec::new(),
             voice: StoredVoiceSettings::default(),
             ax_workflows: Vec::new(),
+            routing: AiRoutingSettings::default(),
+            app_context: AppContextSettings::default(),
+            ocr: OcrSettings::default(),
+            knowledge_ollama_embed: false,
             api_key: String::new(),
             model: String::new(),
             base_url: String::new(),
@@ -1227,6 +1702,7 @@ impl AiSettings {
             }
             skill.label = skill.label.trim().to_string();
             skill.prompt = skill.prompt.trim().to_string();
+            skill.category = skill.category.trim().to_string();
         }
         // v0.6 F43: MCP 서버 공백 정리·ID 보정 (개수·길이 검증은 validate_ai_settings에서 E26)
         let mut used_ids: Vec<String> = Vec::new();
@@ -1241,6 +1717,9 @@ impl AiSettings {
             }
             used_ids.push(server.id.clone());
             server.name = server.name.trim().to_string();
+            server.transport = server.transport_kind().to_string();
+            server.endpoint_url = server.endpoint_url.trim().to_string();
+            server.auth_token = server.auth_token.trim().to_string();
             server.command = server.command.trim().to_string();
             server.args = server.args.iter().map(|a| a.trim().to_string()).filter(|a| !a.is_empty()).collect();
             server.cwd = server.cwd.as_deref().map(str::trim).filter(|c| !c.is_empty()).map(str::to_string);
@@ -1263,8 +1742,35 @@ impl AiSettings {
                 step.label = step.label.trim().to_string();
                 step.prompt_template = step.prompt_template.as_deref().map(str::trim).filter(|p| !p.is_empty()).map(str::to_string);
                 step.note_profile = step.note_profile.as_deref().map(str::trim).filter(|p| !p.is_empty()).map(str::to_string);
+                let clean = |v: &Option<String>| v.as_deref().map(str::trim).filter(|p| !p.is_empty()).map(str::to_string);
+                step.knowledge_query = clean(&step.knowledge_query);
+                step.mcp_server_id = clean(&step.mcp_server_id);
+                step.mcp_tool_name = clean(&step.mcp_tool_name);
+                step.mcp_args_template = clean(&step.mcp_args_template);
+                step.ocr_file_path = clean(&step.ocr_file_path);
+                // 외부 연동이 아닌 단계는 가져오기 비활성 표시를 갖지 않는다
+                if !matches!(step.kind.as_str(), "send_webhook" | "mcp_tool") {
+                    step.disabled_by_import = false;
+                }
             }
+            // v0.7 F51: 단축키는 예약 키면 해제, 스케줄 시각은 HH:MM만 유지
+            wf.shortcut = wf
+                .shortcut
+                .as_deref()
+                .map(str::trim)
+                .filter(|k| !k.is_empty() && !is_reserved_global_shortcut(k))
+                .map(str::to_string);
+            wf.schedule_time = wf
+                .schedule_time
+                .as_deref()
+                .map(str::trim)
+                .filter(|t| is_valid_hhmm(t))
+                .map(str::to_string);
         }
+        // v0.7 F48~F49 보정
+        self.routing = self.routing.normalized();
+        self.app_context = self.app_context.normalized();
+        self.ocr = self.ocr.normalized();
         self
     }
 
@@ -1323,6 +1829,10 @@ impl AiSettings {
             mcp_servers: self.mcp_servers.iter().map(StoredMcpServerConfig::to_view).collect(),
             voice: self.voice.to_view(),
             ax_workflows: self.ax_workflows.clone(),
+            routing: self.routing.clone(),
+            app_context: self.app_context.clone(),
+            ocr: self.ocr.clone(),
+            knowledge_ollama_embed: self.knowledge_ollama_embed,
         }
     }
 
@@ -1389,6 +1899,10 @@ impl AiSettings {
                     e.value = dpapi::protect(&e.value)?;
                 }
             }
+            // v0.7 F50: 원격 MCP Bearer 토큰 DPAPI 암호화 (V26)
+            if !server.auth_token.is_empty() {
+                server.auth_token = dpapi::protect(&server.auth_token)?;
+            }
         }
         if !stored.voice.stt_api_key.is_empty() {
             stored.voice.stt_api_key = dpapi::protect(&stored.voice.stt_api_key)?;
@@ -1454,6 +1968,10 @@ pub fn merge_ai_update(previous: &AiSettings, input: AiSettingsUpdateInput) -> A
             None => previous.voice.clone(),
         },
         ax_workflows: input.ax_workflows.unwrap_or_else(|| previous.ax_workflows.clone()),
+        routing: input.routing.unwrap_or_else(|| previous.routing.clone()),
+        app_context: input.app_context.unwrap_or_else(|| previous.app_context.clone()),
+        ocr: input.ocr.unwrap_or_else(|| previous.ocr.clone()),
+        knowledge_ollama_embed: input.knowledge_ollama_embed.unwrap_or(previous.knowledge_ollama_embed),
         api_key: String::new(),
         model: String::new(),
         base_url: String::new(),
@@ -1822,6 +2340,16 @@ pub fn load_ai(app: &AppHandle) -> AiSettings {
                 }
             }
         }
+        // v0.7 F50: 원격 MCP Bearer 토큰 복호화 (실패 시 빈 값 폴백)
+        if !server.auth_token.trim().is_empty() {
+            match dpapi::unprotect_or_legacy(&server.auth_token) {
+                Ok((plain, migrated)) => {
+                    server.auth_token = plain;
+                    needs_persist |= migrated;
+                }
+                Err(_) => server.auth_token.clear(),
+            }
+        }
     }
     if !ai.voice.stt_api_key.trim().is_empty() {
         match dpapi::unprotect_or_legacy(&ai.voice.stt_api_key) {
@@ -1924,16 +2452,17 @@ pub(crate) fn check_pet_pro_write(
     Ok(())
 }
 
-/// 커스텀 퀵 스킬 칩 입력값을 검증한다. (V27: 최대 4개, label 1~20자, prompt 1~500자)
+/// 커스텀 퀵 스킬 칩 입력값을 검증한다. (v0.7: 최대 12개, label 1~20자, prompt 1~2,000자, category ≤24자)
 pub(crate) fn validate_custom_skills(skills: &[CustomSkill]) -> Result<(), String> {
     if skills.len() > MAX_CUSTOM_SKILLS {
-        return Err("E19:CUSTOM_SKILLS_MAX_4".into());
+        return Err("E19:CUSTOM_SKILLS_MAX_12".into());
     }
     for skill in skills {
         let label_len = skill.label.trim().chars().count();
         let prompt_len = skill.prompt.trim().chars().count();
         if !(1..=MAX_SKILL_LABEL_LEN).contains(&label_len)
             || !(1..=MAX_SKILL_PROMPT_LEN).contains(&prompt_len)
+            || skill.category.trim().chars().count() > MAX_SKILL_CATEGORY_LEN
         {
             return Err("E19:INVALID_CUSTOM_SKILL".into());
         }
@@ -1979,6 +2508,13 @@ pub(crate) fn check_ai_pro_write(
     if adds_server && next.mcp_servers.len() > mcp_server_limit(false) {
         return Err("E10:PRO_REQUIRED".into());
     }
+    // v0.7 F50: Free는 원격 Streamable HTTP 서버 0개 (기존 Pro 시절 원격 서버는 유지·삭제만 허용)
+    let adds_remote = next.mcp_servers.iter().any(|s| {
+        s.is_http() && !previous.mcp_servers.iter().any(|p| p.id == s.id && p.is_http() && p.endpoint_url == s.endpoint_url)
+    });
+    if adds_remote {
+        return Err("E10:PRO_REQUIRED".into());
+    }
     // v0.6 F44: 전역 음성 단축키·응답 자동 읽기는 Pro 전용
     if !next.voice.voice_shortcut.is_empty()
         && normalize_shortcut_key(&next.voice.voice_shortcut)
@@ -1993,6 +2529,31 @@ pub(crate) fn check_ai_pro_write(
     if !next.ax_workflows.is_empty() && next.ax_workflows != previous.ax_workflows {
         return Err("E10:PRO_REQUIRED".into());
     }
+    // v0.7 F48: Free는 체인 2개(1단계 폴백)까지 — 규칙·히스토리 압축은 Pro 전용 (기존 값 보존·축소는 허용)
+    let r = &next.routing;
+    let pr = &previous.routing;
+    if r.chain.len() > FREE_ROUTING_CHAIN && r.chain != pr.chain {
+        return Err("E10:PRO_REQUIRED".into());
+    }
+    if r.rules != pr.rules && r.rules != RoutingRules::default() {
+        return Err("E10:PRO_REQUIRED".into());
+    }
+    if r.compact_history_enabled && !pr.compact_history_enabled {
+        return Err("E10:PRO_REQUIRED".into());
+    }
+    // v0.7 F49: 사용자 앱 프로필·지식 폴더 백그라운드 OCR은 Pro 전용
+    if !next.app_context.custom_profiles.is_empty()
+        && next.app_context.custom_profiles != previous.app_context.custom_profiles
+    {
+        return Err("E10:PRO_REQUIRED".into());
+    }
+    if next.ocr.bg_folder_ocr_enabled && !previous.ocr.bg_folder_ocr_enabled {
+        return Err("E10:PRO_REQUIRED".into());
+    }
+    // v0.7 F47: 로컬 Ollama 임베딩 재순위는 Pro 전용
+    if next.knowledge_ollama_embed && !previous.knowledge_ollama_embed {
+        return Err("E10:PRO_REQUIRED".into());
+    }
     Ok(())
 }
 
@@ -2003,16 +2564,24 @@ pub(crate) fn validate_ai_settings(
     spotlight_shortcut: &str,
 ) -> Result<(), String> {
     validate_custom_skills(&next.custom_skills)?;
-    check_shortcut_conflicts(&[
+    // v0.7 F51: 기존 5종 전역 단축키 + Pro 워크플로우 단축키 통합 충돌 검사 (E19)
+    let mut all_shortcuts: Vec<&str> = vec![
         spotlight_shortcut,
         &next.bubble_shortcut,
         &next.ghost_shortcut,
         &next.quick_clipboard_shortcut,
         &next.voice.voice_shortcut,
-    ])?;
-    // v0.6 F43: MCP 서버 설정 (E26)
-    if next.mcp_servers.len() > MAX_MCP_SERVERS {
-        return Err("E26:MCP_SERVERS_MAX_3".into());
+    ];
+    all_shortcuts.extend(next.ax_workflows.iter().filter_map(AxWorkflow::shortcut_key));
+    check_shortcut_conflicts(&all_shortcuts)?;
+    // v0.6 F43 / v0.7 F50: MCP 서버 설정 (로컬 3 + 원격 2, E26)
+    let http_count = next.mcp_servers.iter().filter(|s| s.is_http()).count();
+    let stdio_count = next.mcp_servers.len() - http_count;
+    if next.mcp_servers.len() > MAX_MCP_SERVERS
+        || stdio_count > MAX_MCP_STDIO_SERVERS
+        || http_count > MAX_MCP_HTTP_SERVERS
+    {
+        return Err("E26:MCP_SERVERS_MAX".into());
     }
     for server in &next.mcp_servers {
         validate_mcp_server(server)?;
@@ -2074,13 +2643,16 @@ pub fn apply_settings(
     // v0.5: 스포트라이트 단축키를 바꾸는 경우 Win+ 금지 및 AI 3종 단축키와의 중복을 E19로 차단 (V35)
     if normalize_shortcut_key(&settings.spotlight_shortcut) != normalize_shortcut_key(&previous) {
         let ai = state.ai_settings();
-        check_shortcut_conflicts(&[
+        let mut all: Vec<&str> = vec![
             &settings.spotlight_shortcut,
             &ai.bubble_shortcut,
             &ai.ghost_shortcut,
             &ai.quick_clipboard_shortcut,
             &ai.voice.voice_shortcut,
-        ])?;
+        ];
+        // v0.7 F51: 워크플로우 단축키와의 충돌도 E19로 차단
+        all.extend(ai.ax_workflows.iter().filter_map(AxWorkflow::shortcut_key));
+        check_shortcut_conflicts(&all)?;
     }
     let mut settings = settings.normalized();
     check_app_pro_write(&previous_settings, &settings, is_pro)?;
@@ -2217,6 +2789,45 @@ where
     Ok(finals)
 }
 
+/// v0.7 F51: 런타임에 등록할 워크플로우 단축키 목록 `(workflow_id, shortcut)` (비Pro는 빈 목록 — V30)
+pub(crate) fn effective_workflow_shortcuts(ai: &AiSettings, is_pro: bool) -> Vec<(String, String)> {
+    if !is_pro {
+        return Vec::new();
+    }
+    ai.ax_workflows
+        .iter()
+        .filter_map(|wf| wf.shortcut_key().map(|k| (wf.id.clone(), k.to_string())))
+        .collect()
+}
+
+/// v0.7 F51 N5: 워크플로우 단축키 재등록 → 디스크 저장을 하나의 트랜잭션으로 처리한다.
+/// 등록 실패 또는 저장 실패 시 이전 워크플로우 단축키 목록으로 재등록(롤백)한 뒤 오류를 반환한다.
+pub(crate) fn persist_with_workflow_shortcuts<FReg, FPersist>(
+    previous: &[(String, String)],
+    next: &[(String, String)],
+    mut register: FReg,
+    persist: FPersist,
+) -> Result<(), String>
+where
+    FReg: FnMut(&[(String, String)]) -> Result<(), String>,
+    FPersist: FnOnce() -> Result<(), String>,
+{
+    let changed = previous != next;
+    if changed {
+        if let Err(e) = register(next) {
+            let _ = register(previous);
+            return Err(e);
+        }
+    }
+    if let Err(e) = persist() {
+        if changed {
+            let _ = register(previous);
+        }
+        return Err(e);
+    }
+    Ok(())
+}
+
 /// 비Pro는 전역 음성 단축키를 저장값과 무관하게 해제 상태로 투영한다. (V30)
 pub(crate) fn effective_voice_shortcut(ai: &AiSettings, is_pro: bool) -> String {
     if is_pro {
@@ -2251,12 +2862,21 @@ fn save_ai_settings_impl(
     let previous = state.ai_settings();
     // 예약 키는 normalized()가 기본값으로 바꾸기 전에 원본으로 검사해 E19로 거부한다
     let voice_raw = ai.voice.as_ref().map(|v| v.voice_shortcut.clone()).unwrap_or_default();
+    // v0.7 F51: 워크플로우 단축키 원본도 예약 키 검사 (normalized()가 조용히 지우기 전에 E19)
+    let wf_raw: Vec<String> = ai
+        .ax_workflows
+        .as_ref()
+        .map(|list| list.iter().filter_map(|w| w.shortcut.clone()).collect())
+        .unwrap_or_default();
     for s in [
         &ai.bubble_shortcut,
         &ai.ghost_shortcut,
         &ai.quick_clipboard_shortcut,
         &voice_raw,
-    ] {
+    ]
+    .into_iter()
+    .chain(wf_raw.iter())
+    {
         if !s.trim().is_empty() && is_reserved_global_shortcut(s) {
             return Err("E19:SHORTCUT_RESERVED".into());
         }
@@ -2282,6 +2902,8 @@ fn save_ai_settings_impl(
         ai.quick_clipboard_shortcut.clone(),
         next_voice.clone(),
     ];
+    let prev_wf = effective_workflow_shortcuts(&previous, is_pro);
+    let next_wf = effective_workflow_shortcuts(&ai, is_pro);
     let mut to_persist = ai.clone();
     let finals = apply_shortcuts_then_persist(
         previous_slots,
@@ -2300,8 +2922,14 @@ fn save_ai_settings_impl(
             if is_pro && finals[3] != next_voice {
                 to_persist.voice.voice_shortcut = previous.voice.voice_shortcut.clone();
             }
+            // v0.7 F51 N5: 워크플로우 단축키 등록·저장 실패 시 이전 목록으로 롤백 (상위 4슬롯도 함께 롤백됨)
             // 메모리 상태에는 복호화된 평문 키를 유지하고, 디스크 저장 시에만 DPAPI 암호화 적용
-            write_store(app, AI_STORE_KEY, &to_persist.to_stored()?)
+            persist_with_workflow_shortcuts(
+                &prev_wf,
+                &next_wf,
+                |list| crate::register_workflow_shortcuts(app, list),
+                || write_store(app, AI_STORE_KEY, &to_persist.to_stored()?),
+            )
         },
     )?;
     ai.bubble_shortcut = finals[0].clone();
@@ -2312,9 +2940,37 @@ fn save_ai_settings_impl(
     }
     *state.ai.lock().unwrap_or_else(|e| e.into_inner()) = ai.clone();
 
+    // R4: 저장 성공 후 삭제·비활성화된 MCP 서버의 풀 프로세스를 즉시 종료한다 (앱 종료까지 잔존 방지)
+    // kill + wait가 저장 응답을 막지 않도록 별도 스레드에서 수행
+    let stop_ids = crate::mcp::servers_to_stop(&previous.mcp_servers, &ai.mcp_servers);
+    if !stop_ids.is_empty() {
+        std::thread::spawn(move || {
+            for id in stop_ids {
+                crate::mcp::stop_server(&id);
+            }
+        });
+    }
+
     let view = ai.to_view();
     app.emit("ai-settings-changed", &view)
         .map_err(|e| e.to_string())?;
+    Ok(view)
+}
+
+/// v0.7 F51: 단축키 변경이 없는 AI 설정 갱신(팩 가져오기 등)을 검증·저장·이벤트 발행까지 한 번에 처리한다.
+/// 단축키·MCP 서버 구성은 바꾸지 않는 호출 전용이며, 디스크 저장 실패 시 메모리 상태를 바꾸지 않는다.
+pub(crate) fn persist_ai_settings_direct(
+    app: &AppHandle,
+    state: &SettingsState,
+    next: AiSettings,
+) -> Result<AiSettingsView, String> {
+    let previous = state.ai_settings();
+    let next = next.normalized();
+    validate_ai_settings(&previous, &next, &state.spotlight_shortcut())?;
+    write_store(app, AI_STORE_KEY, &next.to_stored()?)?;
+    *state.ai.lock().unwrap_or_else(|e| e.into_inner()) = next.clone();
+    let view = next.to_view();
+    app.emit("ai-settings-changed", &view).map_err(|e| e.to_string())?;
     Ok(view)
 }
 
@@ -2852,6 +3508,7 @@ mod tests {
                 id: "  ".into(),
                 label: " PR 요약 ".into(),
                 prompt: " 변경점을 요약해 줘 ".into(),
+                category: String::new(),
             }],
             ..Default::default()
         }
@@ -2941,11 +3598,12 @@ mod tests {
             id: "s1".into(),
             label: "요약".into(),
             prompt: "3줄 요약해 줘".into(),
+            category: String::new(),
         };
-        assert!(validate_custom_skills(&vec![valid_skill.clone(); 4]).is_ok());
+        assert!(validate_custom_skills(&vec![valid_skill.clone(); 12]).is_ok());
 
-        // 5개 초과 거부 (V27)
-        let err_max = validate_custom_skills(&vec![valid_skill.clone(); 5]).unwrap_err();
+        // v0.7: 12개 초과 거부 (V27 → F51)
+        let err_max = validate_custom_skills(&vec![valid_skill.clone(); 13]).unwrap_err();
         assert!(err_max.starts_with("E19:"));
 
         // 빈 라벨 / 20자 초과 라벨 거부
@@ -2953,6 +3611,7 @@ mod tests {
             id: "s2".into(),
             label: "   ".into(),
             prompt: "ok".into(),
+            category: String::new(),
         };
         assert!(validate_custom_skills(&[empty_label]).unwrap_err().starts_with("E19:"));
 
@@ -2960,6 +3619,7 @@ mod tests {
             id: "s3".into(),
             label: "가".repeat(21),
             prompt: "ok".into(),
+            category: String::new(),
         };
         assert!(validate_custom_skills(&[long_label]).unwrap_err().starts_with("E19:"));
 
@@ -2967,7 +3627,8 @@ mod tests {
         let long_prompt = CustomSkill {
             id: "s4".into(),
             label: "테스트".into(),
-            prompt: "a".repeat(501),
+            prompt: "a".repeat(2_001),
+            category: String::new(),
         };
         assert!(validate_custom_skills(&[long_prompt]).unwrap_err().starts_with("E19:"));
 
@@ -3457,7 +4118,9 @@ mod tests {
         prev.ax_workflows = vec![wf("w1", 2)];
         // v0.6 필드를 생략(None)한 저장은 기존 값을 그대로 보존 (데이터 소실 방지)
         let merged = merge_ai_update(&prev, AiSettingsUpdateInput::default()).normalized();
-        assert_eq!(merged.mcp_servers, prev.mcp_servers);
+        // v0.7: 정규화로 transport 기본값("stdio")만 채워지고 나머지는 그대로 보존
+        assert_eq!(merged.mcp_servers, prev.clone().normalized().mcp_servers);
+        assert_eq!(merged.mcp_servers[0].transport, "stdio");
         assert_eq!(merged.voice.stt_api_key, "stt-key-abcdef");
         assert_eq!(merged.ax_workflows, prev.ax_workflows);
         // 음성 입력에서 키 미입력 → 기존 키 유지, clear → 삭제
@@ -3489,7 +4152,8 @@ mod tests {
     #[test]
     fn mcp_free_pro_limits_and_non_destructive_v30_v37() {
         assert_eq!((mcp_server_limit(false), mcp_server_limit(true)), (1, 3));
-        assert_eq!((mcp_max_rounds(false), mcp_max_rounds(true)), (1, 3));
+        assert_eq!((mcp_max_rounds(false), mcp_max_rounds(true)), (1, 5));
+        assert_eq!((mcp_remote_server_limit(false), mcp_remote_server_limit(true)), (0, 2));
         let empty = AiSettings::default();
         let one = AiSettings { mcp_servers: vec![mcp("a")], ..Default::default() };
         let two = AiSettings { mcp_servers: vec![mcp("a"), mcp("b")], ..Default::default() };
@@ -3500,9 +4164,9 @@ mod tests {
         // Pro 시절 2개를 그대로 두거나 줄이는 비Pro 저장은 허용 (V30)
         assert!(check_ai_pro_write(&two, &two, false).is_ok());
         assert!(check_ai_pro_write(&two, &one, false).is_ok());
-        // 4개 초과·빈 이름/명령·인자 17개는 E26
+        // v0.7: 로컬 stdio 4개 초과·빈 이름/명령·인자 17개는 E26
         let four = AiSettings { mcp_servers: vec![mcp("a"), mcp("b"), mcp("c"), mcp("d")], ..Default::default() };
-        assert_eq!(validate_ai_settings(&empty, &four, "Ctrl+Alt+F").unwrap_err(), "E26:MCP_SERVERS_MAX_3");
+        assert_eq!(validate_ai_settings(&empty, &four, "Ctrl+Alt+F").unwrap_err(), "E26:MCP_SERVERS_MAX");
         let mut bad = mcp("x");
         bad.name = String::new();
         assert!(validate_mcp_server(&bad).unwrap_err().starts_with("E26:"));
@@ -3537,12 +4201,13 @@ mod tests {
             steps: (0..steps)
                 .map(|i| {
                     if i == 0 {
-                        AxWorkflowStep { kind: "ai_prompt".into(), label: "요약".into(), prompt_template: Some("요약: {{input}}".into()), note_profile: None }
+                        AxWorkflowStep { kind: "ai_prompt".into(), label: "요약".into(), prompt_template: Some("요약: {{input}}".into()), ..Default::default() }
                     } else {
                         AxWorkflowStep { kind: "save_note".into(), label: "저장".into(), ..Default::default() }
                     }
                 })
                 .collect(),
+            ..Default::default()
         }
     }
 
@@ -3550,19 +4215,19 @@ mod tests {
     fn ax_workflow_validation_and_pro_gating_v39() {
         assert!(validate_ax_workflows(&[wf("a", 2), wf("b", 3)]).is_ok());
         assert_eq!(validate_ax_workflows(&[wf("a", 1)]).unwrap_err(), "E29:INVALID_WORKFLOW");
-        assert_eq!(validate_ax_workflows(&[wf("a", 4)]).unwrap_err(), "E29:INVALID_WORKFLOW");
-        assert_eq!(
-            validate_ax_workflows(&[wf("a", 2), wf("b", 2), wf("c", 2), wf("d", 2), wf("e", 2)]).unwrap_err(),
-            "E29:WORKFLOWS_MAX_4"
-        );
+        // v0.7 F51: 2..=5단계, 최대 12개
+        assert!(validate_ax_workflows(&[wf("a", 5)]).is_ok());
+        assert_eq!(validate_ax_workflows(&[wf("a", 6)]).unwrap_err(), "E29:INVALID_WORKFLOW");
+        let thirteen: Vec<AxWorkflow> = (0..13).map(|i| wf(&format!("w{i}"), 2)).collect();
+        assert_eq!(validate_ax_workflows(&thirteen).unwrap_err(), "E29:WORKFLOWS_MAX_12");
         let mut bad_kind = wf("a", 2);
         bad_kind.steps[1].kind = "run_shell".into();
         assert_eq!(validate_ax_workflows(&[bad_kind]).unwrap_err(), "E29:INVALID_WORKFLOW");
         let mut long_prompt = wf("a", 2);
-        long_prompt.steps[0].prompt_template = Some("가".repeat(1_501));
+        long_prompt.steps[0].prompt_template = Some("가".repeat(2_001));
         assert!(validate_ax_workflows(&[long_prompt]).is_err());
         let mut ok_prompt = wf("a", 2);
-        ok_prompt.steps[0].prompt_template = Some("가".repeat(1_500));
+        ok_prompt.steps[0].prompt_template = Some("가".repeat(2_000));
         assert!(validate_ax_workflows(&[ok_prompt]).is_ok());
         let mut empty_prompt = wf("a", 2);
         empty_prompt.steps[0].prompt_template = None;

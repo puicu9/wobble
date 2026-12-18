@@ -16,6 +16,9 @@ import {
   getappversion,
   getentitlement,
   getknowledgeindexsummary,
+  getKnowledgeIndexStatus,
+  pauseKnowledgeIndexing,
+  checkLocalOcrLanguages,
   getlanguage,
   getpetsettings,
   getthirdpartynotices,
@@ -36,14 +39,17 @@ import {
   type AiModelOption,
   type AiProvider,
   type AiRole,
+  type AiRoutingSettings,
   type AiSettingsUpdateInput,
   type AiSettingsView,
+  type AppContextSettings,
   type AppIcon,
   type AxWorkflow,
   type AxWorkflowStep,
   type AxWorkflowStepKind,
   type CustomSkill,
   type EntitlementInfo,
+  type KnowledgeIndexProgressPayload,
   type KnowledgeIndexSummary,
   type LanguageInfo,
   type LanguageSetting,
@@ -51,14 +57,19 @@ import {
   type McpServerConfigInput,
   type McpServerConfigView,
   type McpServerTestResult,
+  type McpTransport,
+  type OcrSettings,
+  type PrivacyMode,
   type ProviderConfigUpdateInput,
   type ProviderConfigView,
   type QuickClipboardAction,
+  type RoutingChainEntry,
   type SttProvider,
   type UsageStats,
   type VoiceSettingsUpdateInput,
   type VoiceSettingsView,
 } from "../shared/settings";
+import { PackAndClaudePanelController } from "./pack-panel";
 
 /** Polar.sh 상용 결제 체크아웃 URL (출시 전 실제 상품 URL로 교체, 저장소 밖 상용 배포 문서 참고) */
 const BUY_PRO_URL = "https://polar.sh";
@@ -79,6 +90,9 @@ const AI_DEFAULT_MODELS: Record<AiProvider, string> = {
   ollama: "llama3.2-vision",
   openai_compat: "gpt-4o-mini",
 };
+
+/** R5: local_whisper 기본 STT 엔드포인트 (백엔드 voice::DEFAULT_LOCAL_WHISPER_URL과 동일) */
+const DEFAULT_LOCAL_WHISPER_URL = "http://127.0.0.1:8000/v1";
 
 const RISKY_SHORTCUTS = new Set(["alt+space", "ctrl+space", "alt+tab", "alt+f4"]);
 
@@ -284,13 +298,48 @@ export function initpropanel(options: ProPanelOptions): ProPanelController {
     id: string;
     name: string;
     enabled: boolean;
+    transport: McpTransport;
     command: string;
     argsText: string;
     cwd: string;
     env: McpEnvDraft[];
+    endpoint_url: string;
+    has_auth_token: boolean;
+    auth_token_masked: string;
+    auth_token_update: string;
+    clear_auth_token: boolean;
     diag?: McpServerTestResult | null;
   }
   let mcpServers: McpServerDraft[] = [];
+  let latestAiSettingsView: AiSettingsView | null = null;
+  let routingState: AiRoutingSettings = {
+    privacy_mode: "standard",
+    allow_cloud_fallback: false,
+    chain: [
+      { provider: "gemini", model: "", enabled: true },
+      { provider: "openai", model: "", enabled: false },
+      { provider: "ollama", model: "", enabled: false },
+    ],
+    rules: {
+      vision_provider: null,
+      vision_model: null,
+      long_context_provider: null,
+      long_context_model: null,
+      long_context_threshold_chars: 12000,
+      secret_force_local_ollama: true,
+    },
+    compact_history_enabled: false,
+  };
+  let appContextState: AppContextSettings = {
+    enabled: false,
+    custom_profiles: [],
+    user_blocklist: [],
+  };
+  let ocrState: OcrSettings = {
+    bg_folder_ocr_enabled: false,
+    preferred_lang: "auto",
+  };
+  let knowledgeOllamaEmbed = false;
   let voiceView: VoiceSettingsView = {
     stt_enabled: false,
     stt_provider: "active_openai",
@@ -329,8 +378,9 @@ export function initpropanel(options: ProPanelOptions): ProPanelController {
   }
 
   function renderskillslots() {
-    aiskillscountel.textContent = `${customskills.length}/4`;
-    aiskilladdbtn.disabled = customskills.length >= 4;
+    const maxSkills = entitlement.is_pro ? 12 : 4;
+    aiskillscountel.textContent = `${customskills.length}/${maxSkills}`;
+    aiskilladdbtn.disabled = customskills.length >= maxSkills;
     aiskillslotsel.replaceChildren();
 
     customskills.forEach((skill, idx) => {
@@ -349,7 +399,7 @@ export function initpropanel(options: ProPanelOptions): ProPanelController {
 
       const promptinput = document.createElement("input");
       promptinput.type = "text";
-      promptinput.maxLength = 500;
+      promptinput.maxLength = 2000;
       promptinput.value = skill.prompt;
       promptinput.placeholder = t("skill_prompt_placeholder");
       promptinput.addEventListener("input", () => {
@@ -621,6 +671,7 @@ export function initpropanel(options: ProPanelOptions): ProPanelController {
         id: s.id || `skill_${idx + 1}`,
         label: s.label.trim(),
         prompt: s.prompt.trim(),
+        category: s.category?.trim() || "",
       })),
       mcp_servers: mcpServers.map(buildMcpServerInput),
       voice: readVoiceSettings(),
@@ -628,17 +679,31 @@ export function initpropanel(options: ProPanelOptions): ProPanelController {
         id: wf.id || `wf_${idx + 1}`,
         name: wf.name.trim(),
         description: wf.description.trim(),
-        steps: wf.steps.slice(0, 3).map((st) => ({
+        shortcut: wf.shortcut?.trim() || null,
+        schedule_enabled: Boolean(wf.schedule_enabled),
+        schedule_time: wf.schedule_time?.trim() || null,
+        steps: wf.steps.slice(0, entitlement.is_pro ? 5 : 3).map((st) => ({
           kind: st.kind,
           label: st.label.trim(),
           prompt_template: st.kind === "ai_prompt" ? (st.prompt_template ?? "") : null,
           note_profile: st.kind === "save_note" ? (st.note_profile || null) : null,
+          knowledge_query: st.kind === "knowledge_search" ? (st.knowledge_query ?? null) : null,
+          mcp_server_id: st.kind === "mcp_tool" ? (st.mcp_server_id ?? null) : null,
+          mcp_tool_name: st.kind === "mcp_tool" ? (st.mcp_tool_name ?? null) : null,
+          mcp_args_template: st.kind === "mcp_tool" ? (st.mcp_args_template ?? null) : null,
+          ocr_file_path: st.kind === "ocr_file" ? (st.ocr_file_path ?? null) : null,
+          disabled_by_import: Boolean(st.disabled_by_import),
         })),
       })),
+      routing: routingState,
+      app_context: appContextState,
+      ocr: ocrState,
+      knowledge_ollama_embed: knowledgeOllamaEmbed,
     };
   }
 
   function fillaisettings(ai: AiSettingsView) {
+    latestAiSettingsView = ai;
     aiprovider = (AI_PROVIDERS.includes(ai.provider) ? ai.provider : "gemini") as AiProvider;
     const baseConfigs = defaultproviderconfigs();
     for (const p of AI_PROVIDERS) {
@@ -687,6 +752,7 @@ export function initpropanel(options: ProPanelOptions): ProPanelController {
         id: srv.id,
         name: srv.name,
         enabled: srv.enabled,
+        transport: srv.transport ?? "stdio",
         command: srv.command,
         argsText: srv.args.join("\n"),
         cwd: srv.cwd ?? "",
@@ -698,10 +764,39 @@ export function initpropanel(options: ProPanelOptions): ProPanelController {
           value_update: "",
           clear_value: false,
         })),
+        endpoint_url: srv.endpoint_url ?? "",
+        has_auth_token: Boolean(srv.has_auth_token),
+        auth_token_masked: srv.auth_token_masked ?? "",
+        auth_token_update: "",
+        clear_auth_token: false,
         diag: null,
       }));
     }
     renderMcpServers();
+
+    if (ai.routing) {
+      routingState = {
+        ...ai.routing,
+        chain: ai.routing.chain.map((c) => ({ ...c })),
+        rules: { ...ai.routing.rules },
+      };
+    }
+    renderRoutingUi();
+
+    if (ai.app_context) {
+      appContextState = {
+        ...ai.app_context,
+        custom_profiles: [...(ai.app_context.custom_profiles ?? [])],
+        user_blocklist: [...(ai.app_context.user_blocklist ?? [])],
+      };
+    }
+    if (ai.ocr) {
+      ocrState = { ...ai.ocr };
+    }
+    knowledgeOllamaEmbed = Boolean(ai.knowledge_ollama_embed);
+    const ollamaEmbedEl = document.getElementById("ai-knowledge-ollama-embed") as HTMLInputElement | null;
+    if (ollamaEmbedEl) ollamaEmbedEl.checked = knowledgeOllamaEmbed;
+    renderAppContextUi();
 
     if (ai.voice) {
       fillVoiceSettings(ai.voice);
@@ -1273,7 +1368,7 @@ export function initpropanel(options: ProPanelOptions): ProPanelController {
   });
 
   aiskilladdbtn.addEventListener("click", () => {
-    if (customskills.length >= 4) {
+    if (customskills.length >= (entitlement.is_pro ? 12 : 4)) {
       notify("ai-skills", "warning", t("e19_title"), t("e19_skill_max"));
       return;
     }
@@ -1423,17 +1518,25 @@ export function initpropanel(options: ProPanelOptions): ProPanelController {
       id: srv.id,
       name: srv.name.trim(),
       enabled: srv.enabled,
+      transport: srv.transport,
       command: srv.command.trim(),
       args,
       cwd: srv.cwd.trim() ? srv.cwd.trim() : null,
       env,
+      endpoint_url: srv.endpoint_url.trim(),
+      auth_token_update: srv.auth_token_update.trim() ? srv.auth_token_update.trim() : null,
+      clear_auth_token: srv.clear_auth_token,
     };
   }
 
   function renderMcpServers() {
-    const maxSlots = entitlement.is_pro ? 3 : 1;
+    const maxSlots = entitlement.is_pro ? 5 : 1;
     aimcpcountel.textContent = t("ai_mcp_slot_count", { count: mcpServers.length, max: maxSlots });
-    aimcpaddbtn.disabled = mcpServers.length >= 3;
+    aimcpaddbtn.disabled = mcpServers.filter((s) => s.transport === "stdio").length >= (entitlement.is_pro ? 3 : 1);
+    const httpAddBtn = document.getElementById("btn-mcp-add-http") as HTMLButtonElement | null;
+    if (httpAddBtn) {
+      httpAddBtn.disabled = mcpServers.filter((s) => s.transport === "http").length >= 2;
+    }
     aimcplistel.replaceChildren();
 
     if (mcpServers.length === 0) {
@@ -1448,6 +1551,7 @@ export function initpropanel(options: ProPanelOptions): ProPanelController {
       const card = document.createElement("div");
       card.className = "mcp-server-card";
       card.dataset.serverId = srv.id;
+      card.dataset.transport = srv.transport;
 
       const head = document.createElement("div");
       head.className = "mcp-card-head";
@@ -1642,7 +1746,18 @@ export function initpropanel(options: ProPanelOptions): ProPanelController {
 
       const runTest = async () => {
         clearbanner("ai-mcp");
-        if (!srv.name.trim() || !srv.command.trim()) {
+        if (srv.transport === "http") {
+          const u = srv.endpoint_url.trim();
+          const validUrl =
+            u.startsWith("https://") ||
+            u.startsWith("http://localhost") ||
+            u.startsWith("http://127.0.0.1");
+          if (!srv.name.trim() || !validUrl) {
+            if (!srv.name.trim()) nameInput.setAttribute("aria-invalid", "true");
+            notify("ai-mcp", "warning", t("err_e32_remote_mcp"), t("ai_mcp2_http_url_ph"));
+            return;
+          }
+        } else if (!srv.name.trim() || !srv.command.trim()) {
           if (!srv.name.trim()) nameInput.setAttribute("aria-invalid", "true");
           if (!srv.command.trim()) cmdInput.setAttribute("aria-invalid", "true");
           notify("ai-mcp", "warning", t("ai_err_e26"), t("ai_err_e26"));
@@ -1678,8 +1793,60 @@ export function initpropanel(options: ProPanelOptions): ProPanelController {
       };
       restartBtn.addEventListener("click", () => void runRestart());
 
-      actionsRow.append(testBtn, envAddBtn);
-      card.append(head, cmdRow, argsInput, cwdRow, envTable, actionsRow);
+      if (srv.transport === "http") {
+        const httpBadge = document.createElement("span");
+        httpBadge.className = "index-pill";
+        httpBadge.textContent = t("ai_mcp2_http_badge");
+
+        const urlInput = document.createElement("input");
+        urlInput.type = "url";
+        urlInput.className = "mcp-http-url mono";
+        urlInput.value = srv.endpoint_url;
+        urlInput.placeholder = t("ai_mcp2_http_url_ph");
+        urlInput.addEventListener("input", () => {
+          srv.endpoint_url = urlInput.value;
+          const v = urlInput.value.trim();
+          const ok =
+            !v ||
+            v.startsWith("https://") ||
+            v.startsWith("http://localhost") ||
+            v.startsWith("http://127.0.0.1");
+          urlInput.setAttribute("aria-invalid", ok ? "false" : "true");
+        });
+
+        const tokenRow = document.createElement("div");
+        tokenRow.className = "license-row";
+        const tokenInput = document.createElement("input");
+        tokenInput.type = "password";
+        tokenInput.className = "mcp-http-token-dpapi mono";
+        tokenInput.value = srv.auth_token_update;
+        tokenInput.placeholder = srv.has_auth_token
+          ? `🔒 ${srv.auth_token_masked || "DPAPI"}`
+          : "Bearer Token (DPAPI)";
+        tokenInput.addEventListener("input", () => {
+          srv.auth_token_update = tokenInput.value;
+          if (tokenInput.value.trim()) srv.clear_auth_token = false;
+        });
+
+        const clearTokBtn = document.createElement("button");
+        clearTokBtn.type = "button";
+        clearTokBtn.textContent = t("btn_delete");
+        clearTokBtn.addEventListener("click", () => {
+          srv.auth_token_update = "";
+          srv.clear_auth_token = true;
+          srv.has_auth_token = false;
+          renderMcpServers();
+        });
+        tokenRow.append(tokenInput, clearTokBtn);
+        actionsRow.append(testBtn);
+        card.append(head, httpBadge, urlInput, tokenRow, actionsRow);
+      } else {
+        const jobBadge = document.createElement("p");
+        jobBadge.className = "form-note";
+        jobBadge.textContent = t("ai_mcp2_job_badge");
+        actionsRow.append(testBtn, envAddBtn);
+        card.append(head, cmdRow, argsInput, cwdRow, envTable, actionsRow, jobBadge);
+      }
 
       // 4종 구조화 진단 카드
       if (srv.diag) {
@@ -1742,7 +1909,8 @@ export function initpropanel(options: ProPanelOptions): ProPanelController {
 
   aimcpaddbtn.addEventListener("click", () => {
     clearbanner("ai-mcp");
-    if (!entitlement.is_pro && mcpServers.length >= 1) {
+    const stdioCount = mcpServers.filter((s) => s.transport === "stdio").length;
+    if (!entitlement.is_pro && stdioCount >= 1) {
       notifypro("ai-mcp", {
         canTrial: entitlement.trial_started_at === 0,
         onStartTrial: () => void runstarttrial(),
@@ -1750,15 +1918,52 @@ export function initpropanel(options: ProPanelOptions): ProPanelController {
       });
       return;
     }
-    if (mcpServers.length >= 3) return;
+    if (stdioCount >= 3) return;
     mcpServers.push({
       id: `mcp_${Date.now()}_${mcpServers.length + 1}`,
       name: "",
       enabled: true,
+      transport: "stdio",
       command: "",
       argsText: "",
       cwd: "",
       env: [],
+      endpoint_url: "",
+      has_auth_token: false,
+      auth_token_masked: "",
+      auth_token_update: "",
+      clear_auth_token: false,
+      diag: null,
+    });
+    renderMcpServers();
+  });
+
+  document.getElementById("btn-mcp-add-http")?.addEventListener("click", () => {
+    clearbanner("ai-mcp");
+    if (!entitlement.is_pro) {
+      notifypro("ai-mcp", {
+        canTrial: entitlement.trial_started_at === 0,
+        onStartTrial: () => void runstarttrial(),
+        onOpenPro: options.onopenpro,
+      });
+      return;
+    }
+    const httpCount = mcpServers.filter((s) => s.transport === "http").length;
+    if (httpCount >= 2) return;
+    mcpServers.push({
+      id: `mcp_http_${Date.now()}_${mcpServers.length + 1}`,
+      name: "",
+      enabled: true,
+      transport: "http",
+      command: "",
+      argsText: "",
+      cwd: "",
+      env: [],
+      endpoint_url: "https://",
+      has_auth_token: false,
+      auth_token_masked: "",
+      auth_token_update: "",
+      clear_auth_token: false,
       diag: null,
     });
     renderMcpServers();
@@ -1795,8 +2000,9 @@ export function initpropanel(options: ProPanelOptions): ProPanelController {
       "active_openai";
     voicestturlrow.hidden = prov === "active_openai";
     voicesttkeyrow.hidden = prov !== "custom_endpoint";
+    // R5: 빈 URL은 백엔드(voice::effective_stt_base_url)·말풍선(isSttConfigured)과 같은 기본값으로 간주 — 화면에도 채워 보여 준다
     if (prov === "local_whisper" && !voicestturlinput.value.trim()) {
-      voicestturlinput.value = "http://127.0.0.1:8000/v1";
+      voicestturlinput.value = DEFAULT_LOCAL_WHISPER_URL;
     }
     voicesttdpapibadge.textContent = voiceView.has_stt_api_key
       ? t("dpapi_saved_badge")
@@ -1900,13 +2106,16 @@ export function initpropanel(options: ProPanelOptions): ProPanelController {
   });
   aivoicesavebtn.addEventListener("click", () => void commitaisettings());
 
-  // V14: 커스텀 AX 워크플로우 4슬롯 (2~3단계)
+  // V14 / V20: 커스텀 AX 워크플로우 (Pro 최대 12슬롯 · 2~5단계)
   const STEP_KINDS: { id: AxWorkflowStepKind; key: I18nKey }[] = [
     { id: "ai_prompt", key: "wf_step_ai_prompt" },
     { id: "extract_todos", key: "wf_step_extract_todos" },
     { id: "save_note", key: "wf_step_save_note" },
     { id: "send_webhook", key: "wf_step_send_webhook" },
     { id: "copy_clipboard", key: "wf_step_copy_clipboard" },
+    { id: "knowledge_search", key: "wf_step_knowledge_search" },
+    { id: "mcp_tool", key: "wf_step_mcp_tool" },
+    { id: "ocr_file", key: "wf_step_ocr_file" },
   ];
 
   function renderWorkflows() {
@@ -1931,8 +2140,10 @@ export function initpropanel(options: ProPanelOptions): ProPanelController {
       aiwfbuiltinel.append(row);
     }
 
-    aiwfcountel.textContent = `${axWorkflows.length}/4`;
-    aiwfaddbtn.disabled = axWorkflows.length >= 4;
+    const maxWf = entitlement.is_pro ? 12 : 4;
+    const maxSteps = entitlement.is_pro ? 5 : 3;
+    aiwfcountel.textContent = `${axWorkflows.length}/${maxWf}`;
+    aiwfaddbtn.disabled = axWorkflows.length >= maxWf;
     aiwflistel.replaceChildren();
 
     if (axWorkflows.length === 0) {
@@ -2068,9 +2279,9 @@ export function initpropanel(options: ProPanelOptions): ProPanelController {
       const addStepBtn = document.createElement("button");
       addStepBtn.type = "button";
       addStepBtn.textContent = t("ai_wf_step_add");
-      addStepBtn.disabled = wf.steps.length >= 3;
+      addStepBtn.disabled = wf.steps.length >= maxSteps;
       addStepBtn.addEventListener("click", () => {
-        if (wf.steps.length >= 3) return;
+        if (wf.steps.length >= maxSteps) return;
         const nextStep: AxWorkflowStep = {
           kind: "copy_clipboard",
           label: t("wf_step_copy_clipboard"),
@@ -2078,7 +2289,33 @@ export function initpropanel(options: ProPanelOptions): ProPanelController {
         wf.steps.push(nextStep);
         renderWorkflows();
       });
-      card.append(addStepBtn);
+
+      const triggerRow = document.createElement("div");
+      triggerRow.className = "wf-step-row-head";
+      const scInput = document.createElement("input");
+      scInput.type = "text";
+      scInput.id = "wf-trigger-shortcut";
+      scInput.maxLength = 32;
+      scInput.value = wf.shortcut ?? "";
+      scInput.placeholder = t("ai_wf_shortcut_label");
+      scInput.addEventListener("input", () => {
+        wf.shortcut = scInput.value.trim() || null;
+      });
+      const schLabel = document.createElement("label");
+      schLabel.className = "checkbox-field";
+      const schCheck = document.createElement("input");
+      schCheck.type = "checkbox";
+      schCheck.id = "wf-trigger-schedule";
+      schCheck.checked = Boolean(wf.schedule_enabled);
+      schCheck.addEventListener("change", () => {
+        wf.schedule_enabled = schCheck.checked;
+      });
+      const schSpan = document.createElement("span");
+      schSpan.textContent = t("ai_wf_schedule_label");
+      schLabel.append(schCheck, schSpan);
+      triggerRow.append(scInput, schLabel);
+
+      card.append(addStepBtn, triggerRow);
 
       aiwflistel.append(card);
     });
@@ -2090,7 +2327,7 @@ export function initpropanel(options: ProPanelOptions): ProPanelController {
     for (let i = 0; i < axWorkflows.length; i++) {
       const wf = axWorkflows[i];
       const card = cards[i];
-      if (!wf.name.trim() || wf.steps.length < 2 || wf.steps.length > 3) {
+      if (!wf.name.trim() || wf.steps.length < 2 || wf.steps.length > (entitlement.is_pro ? 5 : 3)) {
         const nameEl = card?.querySelector<HTMLInputElement>("input");
         nameEl?.setAttribute("aria-invalid", "true");
         nameEl?.focus();
@@ -2124,7 +2361,7 @@ export function initpropanel(options: ProPanelOptions): ProPanelController {
       });
       return;
     }
-    if (axWorkflows.length >= 4) return;
+    if (axWorkflows.length >= 12) return;
     axWorkflows.push({
       id: `wf_${Date.now()}_${axWorkflows.length + 1}`,
       name: "",
@@ -2138,6 +2375,358 @@ export function initpropanel(options: ProPanelOptions): ProPanelController {
   });
 
   aiwfsavebtn.addEventListener("click", () => void commitaisettings());
+
+  // ==================== v0.7.0 V19~V20 UI 컨트롤러 ====================
+
+  function applyKnowledgeProgressUi(status: KnowledgeIndexProgressPayload) {
+    const box = document.getElementById("ai-knowledge-progress-box");
+    const label = document.getElementById("ai-knowledge-progress-label");
+    const fill = document.getElementById("ai-knowledge-progress-fill");
+    const pauseBtn = document.getElementById("ai-knowledge-pause-btn") as HTMLButtonElement | null;
+    const failDetails = document.getElementById("ai-knowledge-failures") as HTMLDetailsElement | null;
+    const failSummary = document.getElementById("ai-knowledge-failures-summary");
+    const failList = document.getElementById("ai-knowledge-failures-list");
+
+    if (pauseBtn) {
+      const paused = status.state === "paused";
+      pauseBtn.setAttribute("aria-pressed", String(paused));
+      pauseBtn.textContent = paused ? t("ai_knowledge_resume") : t("ai_knowledge_pause");
+      pauseBtn.disabled = knowledgeFolders.length === 0;
+    }
+
+    if (box && label && fill) {
+      if (knowledgeFolders.length === 0) {
+        box.hidden = true;
+      } else {
+        box.hidden = false;
+        const pct = status.total_files > 0 ? Math.min(100, Math.round((status.processed_files / status.total_files) * 100)) : 100;
+        fill.style.width = `${pct}%`;
+        if (status.state === "indexing") {
+          label.textContent = t("ai_knowledge_state_indexing", {
+            done: status.processed_files,
+            total: status.total_files,
+            pct,
+          });
+        } else if (status.state === "paused") {
+          label.textContent = t("ai_knowledge_state_paused");
+        } else if (status.state === "error") {
+          label.textContent = t("ai_knowledge_state_error");
+        } else {
+          label.textContent = t("ai_knowledge_state_idle");
+        }
+      }
+    }
+
+    if (failDetails && failSummary && failList) {
+      if (status.failures.length === 0) {
+        failDetails.hidden = true;
+        failList.replaceChildren();
+      } else {
+        failDetails.hidden = false;
+        failSummary.textContent = t("ai_knowledge_failures_summary", { count: status.failures.length });
+        failList.replaceChildren();
+        for (const f of status.failures) {
+          const li = document.createElement("li");
+          li.textContent = `${f.file_name} (${f.reason})`;
+          failList.append(li);
+        }
+      }
+    }
+  }
+
+  document.getElementById("ai-knowledge-pause-btn")?.addEventListener("click", async () => {
+    const btn = document.getElementById("ai-knowledge-pause-btn");
+    const isPaused = btn?.getAttribute("aria-pressed") === "true";
+    try {
+      const next = await pauseKnowledgeIndexing(!isPaused);
+      applyKnowledgeProgressUi(next);
+    } catch (err) {
+      notify("ai-knowledge", "warning", t("e19_title"), String(err));
+    }
+  });
+
+  document.getElementById("ai-knowledge-ollama-embed")?.addEventListener("change", (e) => {
+    const cb = e.currentTarget as HTMLInputElement;
+    if (cb.checked && !entitlement.is_pro) {
+      cb.checked = false;
+      notifypro("ai-knowledge", {
+        canTrial: entitlement.trial_started_at === 0,
+        onStartTrial: () => void runstarttrial(),
+        onOpenPro: options.onopenpro,
+      });
+      return;
+    }
+    knowledgeOllamaEmbed = cb.checked;
+  });
+
+  function renderRoutingUi() {
+    const radios = document.querySelectorAll<HTMLInputElement>('input[name="privacy_mode"]');
+    radios.forEach((r) => {
+      r.checked = r.value === routingState.privacy_mode;
+      r.onchange = () => {
+        if (r.checked) {
+          routingState.privacy_mode = r.value as PrivacyMode;
+          if (routingState.privacy_mode === "local_only") {
+            routingState.allow_cloud_fallback = false;
+          }
+          renderRoutingUi();
+        }
+      };
+    });
+
+    const policyCard = document.getElementById("local-only-policy-card");
+    if (policyCard) policyCard.hidden = routingState.privacy_mode !== "local_only";
+
+    const cloudFallbackEl = document.getElementById("routing-allow-cloud-fallback") as HTMLInputElement | null;
+    if (cloudFallbackEl) {
+      cloudFallbackEl.checked = routingState.allow_cloud_fallback && routingState.privacy_mode !== "local_only";
+      cloudFallbackEl.disabled = routingState.privacy_mode === "local_only";
+      cloudFallbackEl.onchange = () => {
+        routingState.allow_cloud_fallback = cloudFallbackEl.checked;
+      };
+    }
+
+    const chainList = document.getElementById("routing-chain-list");
+    if (chainList) {
+      chainList.replaceChildren();
+      const rankKeys: I18nKey[] = ["ai_routing_rank_1", "ai_routing_rank_2", "ai_routing_rank_3"];
+      const chain: RoutingChainEntry[] = routingState.chain.slice(0, 3);
+      while (chain.length < 3) {
+        chain.push({ provider: "ollama", model: "", enabled: false });
+      }
+      routingState.chain = chain;
+
+      chain.forEach((entry, idx) => {
+        const row = document.createElement("div");
+        row.className = "routing-chain-row";
+        row.dataset.rank = String(idx + 1);
+
+        const rankBadge = document.createElement("span");
+        rankBadge.className = "routing-rank-badge";
+        rankBadge.textContent = t(rankKeys[idx]);
+
+        const enCheck = document.createElement("input");
+        enCheck.type = "checkbox";
+        enCheck.checked = entry.enabled;
+        enCheck.disabled = idx === 2 && !entitlement.is_pro;
+        enCheck.addEventListener("change", () => {
+          entry.enabled = enCheck.checked;
+        });
+
+        const provSel = document.createElement("select");
+        for (const p of AI_PROVIDERS) {
+          const opt = document.createElement("option");
+          opt.value = p;
+          opt.textContent = p;
+          provSel.append(opt);
+        }
+        provSel.value = entry.provider;
+        provSel.addEventListener("change", () => {
+          entry.provider = provSel.value as AiProvider;
+        });
+
+        const modelIn = document.createElement("input");
+        modelIn.type = "text";
+        modelIn.className = "mono";
+        modelIn.value = entry.model;
+        modelIn.placeholder = "default model";
+        modelIn.addEventListener("input", () => {
+          entry.model = modelIn.value;
+        });
+
+        const upBtn = document.createElement("button");
+        upBtn.type = "button";
+        upBtn.textContent = "↑";
+        upBtn.disabled = idx === 0;
+        upBtn.addEventListener("click", () => {
+          [routingState.chain[idx - 1], routingState.chain[idx]] = [routingState.chain[idx], routingState.chain[idx - 1]];
+          renderRoutingUi();
+        });
+
+        const downBtn = document.createElement("button");
+        downBtn.type = "button";
+        downBtn.textContent = "↓";
+        downBtn.disabled = idx === 2;
+        downBtn.addEventListener("click", () => {
+          [routingState.chain[idx], routingState.chain[idx + 1]] = [routingState.chain[idx + 1], routingState.chain[idx]];
+          renderRoutingUi();
+        });
+
+        row.append(rankBadge, enCheck, provSel, modelIn, upBtn, downBtn);
+        chainList.append(row);
+      });
+    }
+
+    const visSel = document.getElementById("routing-vision-provider") as HTMLSelectElement | null;
+    if (visSel) {
+      visSel.value = routingState.rules.vision_provider ?? "";
+      visSel.disabled = !entitlement.is_pro;
+      visSel.onchange = () => {
+        routingState.rules.vision_provider = (visSel.value as AiProvider) || null;
+      };
+    }
+    const longSel = document.getElementById("routing-long-provider") as HTMLSelectElement | null;
+    if (longSel) {
+      longSel.value = routingState.rules.long_context_provider ?? "";
+      longSel.disabled = !entitlement.is_pro;
+      longSel.onchange = () => {
+        routingState.rules.long_context_provider = (longSel.value as AiProvider) || null;
+      };
+    }
+    const secLocal = document.getElementById("routing-secret-local") as HTMLInputElement | null;
+    if (secLocal) {
+      secLocal.checked = routingState.rules.secret_force_local_ollama;
+      secLocal.disabled = !entitlement.is_pro;
+      secLocal.onchange = () => {
+        routingState.rules.secret_force_local_ollama = secLocal.checked;
+      };
+    }
+    const compactEl = document.getElementById("routing-compact-enabled") as HTMLInputElement | null;
+    if (compactEl) {
+      compactEl.checked = routingState.compact_history_enabled;
+      compactEl.disabled = !entitlement.is_pro;
+      compactEl.onchange = () => {
+        routingState.compact_history_enabled = compactEl.checked;
+      };
+    }
+  }
+
+  document.getElementById("ai-routing-save-btn")?.addEventListener("click", () => void commitaisettings());
+
+  const BUILTIN_LOCKED_BLOCKLIST = [
+    "1password.exe",
+    "bitwarden.exe",
+    "keepass.exe",
+    "mstsc.exe",
+    "veraport.exe",
+  ];
+
+  function renderAppContextUi() {
+    const enabledEl = document.getElementById("app-context-enabled") as HTMLInputElement | null;
+    if (enabledEl) {
+      enabledEl.checked = appContextState.enabled;
+      enabledEl.onchange = () => {
+        appContextState.enabled = enabledEl.checked;
+      };
+    }
+
+    const blocklistEl = document.getElementById("app-context-blocklist");
+    if (blocklistEl) {
+      blocklistEl.replaceChildren();
+      for (const exe of BUILTIN_LOCKED_BLOCKLIST) {
+        const chip = document.createElement("span");
+        chip.className = "block-chip mono";
+        chip.dataset.locked = "true";
+        chip.textContent = `🔒 ${exe}`;
+        blocklistEl.append(chip);
+      }
+      appContextState.user_blocklist.forEach((exe, idx) => {
+        const chip = document.createElement("span");
+        chip.className = "block-chip mono";
+        chip.textContent = exe;
+        const rm = document.createElement("button");
+        rm.type = "button";
+        rm.textContent = "×";
+        rm.addEventListener("click", () => {
+          appContextState.user_blocklist.splice(idx, 1);
+          renderAppContextUi();
+        });
+        chip.append(rm);
+        blocklistEl.append(chip);
+      });
+    }
+
+    const bgOcrEl = document.getElementById("ocr-bg-folder-enabled") as HTMLInputElement | null;
+    if (bgOcrEl) {
+      bgOcrEl.checked = ocrState.bg_folder_ocr_enabled;
+      bgOcrEl.onchange = () => {
+        if (bgOcrEl.checked && !entitlement.is_pro) {
+          bgOcrEl.checked = false;
+          notifypro("ai-app-context", {
+            canTrial: entitlement.trial_started_at === 0,
+            onStartTrial: () => void runstarttrial(),
+            onOpenPro: options.onopenpro,
+          });
+          return;
+        }
+        ocrState.bg_folder_ocr_enabled = bgOcrEl.checked;
+      };
+    }
+  }
+
+  document.getElementById("app-block-add-btn")?.addEventListener("click", () => {
+    const input = document.getElementById("app-block-add-input") as HTMLInputElement | null;
+    const val = input?.value.trim().toLowerCase() ?? "";
+    if (!val) return;
+    if (!appContextState.user_blocklist.includes(val) && appContextState.user_blocklist.length < 30) {
+      appContextState.user_blocklist.push(val);
+      renderAppContextUi();
+    }
+    if (input) input.value = "";
+  });
+
+  document.getElementById("ai-app-context-save-btn")?.addEventListener("click", () => void commitaisettings());
+
+  void checkLocalOcrLanguages()
+    .then((status) => {
+      const el = document.getElementById("ocr-lang-status");
+      if (!el) return;
+      el.textContent = status.available
+        ? t("ai_ocr_lang_ok", { langs: status.installed_tags.join(", ") })
+        : t("ai_ocr_lang_missing");
+    })
+    .catch(() => {});
+
+  new PackAndClaudePanelController({
+    isPro: () => entitlement.is_pro,
+    getAiSettings: () => latestAiSettingsView,
+    onRequirePro: () =>
+      notifypro("ai-workflows", {
+        canTrial: entitlement.trial_started_at === 0,
+        onStartTrial: () => void runstarttrial(),
+        onOpenPro: options.onopenpro,
+      }),
+    onToast: (msg) => toast("success", msg),
+    onError: (msg) => notify("ai-workflows", "warning", t("err_e33_invalid_pack"), msg),
+    onPackImported: async () => {
+      const ai = await getaisettings();
+      fillaisettings(ai);
+    },
+    onClaudeServersRegistered: async (servers) => {
+      for (const s of servers) {
+        mcpServers.push({
+          id: s.id,
+          name: s.name,
+          enabled: s.enabled,
+          transport: "stdio",
+          command: s.command,
+          argsText: s.args.join("\n"),
+          cwd: s.cwd ?? "",
+          env: s.env.map((e) => ({
+            key: e.key,
+            is_secret: e.is_secret,
+            value_display: e.is_secret ? "••••" : (e.value_update ?? ""),
+            has_value: true,
+            value_update: e.value_update ?? "",
+            clear_value: false,
+          })),
+          endpoint_url: "",
+          has_auth_token: false,
+          auth_token_masked: "",
+          auth_token_update: "",
+          clear_auth_token: false,
+          diag: null,
+        });
+      }
+      renderMcpServers();
+      await commitaisettings();
+    },
+  });
+
+  void getKnowledgeIndexStatus().then(applyKnowledgeProgressUi).catch(() => {});
+  void listen<KnowledgeIndexProgressPayload>("knowledge-index-progress", (event) => {
+    applyKnowledgeProgressUi(event.payload);
+  });
 
   void getaisettings().then(fillaisettings);
   void refreshKnowledgeIndexSummary();

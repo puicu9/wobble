@@ -13,6 +13,7 @@ export interface SlashCommandItem {
   useClipboard?: boolean;
   includeScreen?: boolean;
   isBriefing?: boolean;
+  isCompare?: boolean;
   customPrompt?: string;
   workflow?: AxWorkflow;
   stepCount?: number;
@@ -86,6 +87,15 @@ export function buildslashcommands(
       isPro: false,
       isBriefing: true,
     },
+    {
+      id: "builtin_compare",
+      cmd: "/비교",
+      alias: "/compare",
+      description: t("btn_compare_run"),
+      isPro: true,
+      mode: "screen_analyze",
+      isCompare: true,
+    },
   ];
 
   // en 모드에서는 영문 명령을 주 표기로, 한글 명령을 보조(alias)로 바꿔 한국어 누출을 막는다 (V35)
@@ -95,38 +105,50 @@ export function buildslashcommands(
     }
   }
 
-  const customs: SlashCommandItem[] = customSkills.slice(0, 4).map((skill, idx) => {
+  const customs: SlashCommandItem[] = customSkills.slice(0, 12).map((skill, idx) => {
     const slug = skill.label.trim().replace(/\s+/g, "-");
+    const cat = skill.category?.trim() ? `[${skill.category.trim()}] ` : "";
     return {
       id: `custom_${skill.id || idx}`,
       cmd: `/${slug}`,
       alias: skill.label.trim(),
-      description: t("slash_custom_desc", { prompt: skill.prompt.slice(0, 48) }),
+      description: `${cat}${t("slash_custom_desc", { prompt: skill.prompt.slice(0, 48) })}`,
       isPro: true,
       mode: "chat",
       customPrompt: skill.prompt,
     };
   });
 
+  const wfIcons = (wf: AxWorkflow): string => {
+    const icons: string[] = [];
+    if (wf.steps.some((s) => s.kind === "knowledge_search")) icons.push("📚");
+    if (wf.steps.some((s) => s.kind === "mcp_tool")) icons.push("🧰");
+    if (wf.steps.some((s) => s.kind === "ocr_file")) icons.push("🔍");
+    return icons.length > 0 ? ` ${icons.join("")}` : "";
+  };
+
   const builtinsWf: SlashCommandItem[] = getBuiltinWorkflows().map((wf, idx) => ({
     id: `wf_${wf.id}`,
     cmd: `/wf-${idx + 1}`,
     alias: `/워크플로우 ${wf.name}`,
-    description: `${wf.name} (${t("slash_wf_steps_badge", { count: wf.steps.length })})`,
+    description: `${wf.name} (${t("slash_wf_steps_badge", { count: wf.steps.length })})${wfIcons(wf)}`,
     isPro: wf.isPro,
     workflow: wf,
     stepCount: wf.steps.length,
   }));
 
-  const customsWf: SlashCommandItem[] = customWorkflows.slice(0, 4).map((wf, idx) => ({
-    id: `wf_custom_${wf.id || idx}`,
-    cmd: `/wf-${wf.name.trim().replace(/\s+/g, "-") || idx + 1}`,
-    alias: `/워크플로우 ${wf.name}`,
-    description: `${wf.name} (${t("slash_wf_steps_badge", { count: wf.steps.length })})`,
-    isPro: true,
-    workflow: wf,
-    stepCount: wf.steps.length,
-  }));
+  const customsWf: SlashCommandItem[] = customWorkflows.slice(0, 12).map((wf, idx) => {
+    const sc = wf.shortcut?.trim() ? ` [${wf.shortcut.trim()}]` : "";
+    return {
+      id: `wf_custom_${wf.id || idx}`,
+      cmd: `/wf-${wf.name.trim().replace(/\s+/g, "-") || idx + 1}`,
+      alias: `/워크플로우 ${wf.name}`,
+      description: `${wf.name} (${t("slash_wf_steps_badge", { count: wf.steps.length })})${sc}${wfIcons(wf)}`,
+      isPro: true,
+      workflow: wf,
+      stepCount: wf.steps.length,
+    };
+  });
 
   return [...builtins, ...customs, ...builtinsWf, ...customsWf];
 }

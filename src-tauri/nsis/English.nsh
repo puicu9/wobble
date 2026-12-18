@@ -26,7 +26,7 @@ LangString webview2DownloadSuccess ${LANG_ENGLISH} "WebView2 installer downloade
 LangString webview2Downloading ${LANG_ENGLISH} "Downloading WebView2 installer..."
 LangString webview2InstallError ${LANG_ENGLISH} "Error: Failed to install WebView2. (Exit code: $Webview2InstallExitCode)"
 LangString webview2InstallSuccess ${LANG_ENGLISH} "WebView2 installed successfully."
-LangString deleteAppData ${LANG_ENGLISH} "Delete user settings, chat history, knowledge folder cache, and saved cursor/pet images"
+LangString deleteAppData ${LANG_ENGLISH} "Delete user settings, chat history, knowledge folder cache, knowledge index (knowledge_index.json), and saved cursor/pet images"
 LangString instHeader ${LANG_ENGLISH} "Installing Wobble"
 LangString instSubheader ${LANG_ENGLISH} "Please wait while Wobble is being installed."
 LangString instFinishHeader ${LANG_ENGLISH} "Installation Complete"

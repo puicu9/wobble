@@ -1,6 +1,6 @@
 [package]
 name = "wobble"
-version = "0.6.0"
+version = "0.7.0"
 description = "마우스를 흔들면 커서를 크게 보여 주는 트레이 유틸리티"
 edition = "2024"
 
@@ -43,8 +43,12 @@ lopdf = { version = "0.36", default-features = false }
 # 펫 놓기 감지 보조 및 멀티 버튼 클릭 물결 (GetAsyncKeyState)
 # 단일 인스턴스 (CreateMutexW / CreateEventW / OpenEventW / SetEvent / WaitForSingleObject)
 # OS UI 언어 판별 (GetUserDefaultUILanguage)
+# MCP 자식·손자 프로세스 일괄 종료 (Job Object: CreateJobObjectW / SetInformationJobObject / AssignProcessToJobObject — R3)
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Gdi", "Win32_Networking_WinHttp", "Win32_Security", "Win32_System_DataExchange", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_UI_Input_KeyboardAndMouse"] }
+# v0.7 F47: 지식 폴더 변경 감지 (ReadDirectoryChangesW + OVERLAPPED 비동기 취소 CancelIoEx) 최소 피처 2종 추가
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Gdi", "Win32_Networking_WinHttp", "Win32_Security", "Win32_System_DataExchange", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_UI_Input_KeyboardAndMouse", "Win32_Storage_FileSystem", "Win32_System_IO"] }
+# v0.7 F49: OS 내장 로컬 OCR (WinRT Windows.Data.Pdf 렌더링 + Windows.Media.Ocr) 전용 최소 피처
+windows = { version = "0.62", features = ["Data_Pdf", "Media_Ocr", "Graphics_Imaging", "Storage_Streams", "Globalization", "Foundation", "Foundation_Collections"] }
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-autostart = "2"
@@ -56,5 +60,6 @@ tauri-plugin-global-shortcut = "2"
 codegen-units = 1
 lto = true
 opt-level = 3
-panic = "abort"
+# R1: lopdf 파싱 panic을 catch_unwind로 E25 복구하려면 unwind 필요 (abort면 앱 전체 종료)
+panic = "unwind"
 strip = true

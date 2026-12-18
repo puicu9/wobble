@@ -1,4 +1,5 @@
 mod ai;
+mod app_context;
 mod app_icon;
 mod chat_sessions;
 mod clipboard_util;
@@ -7,10 +8,13 @@ mod error_i18n;
 mod ed25519;
 mod fullscreen;
 mod images;
+mod knowledge_index;
 mod license;
+mod local_ocr;
 mod mcp;
 mod mouse;
-mod office_doc;
+/// `main.rs`의 `--extract-office` 격리 추출 분기에서 호출하므로 공개한다. (v0.7 F47)
+pub mod office_doc;
 mod overlay;
 mod pet;
 mod pomodoro;
@@ -24,6 +28,7 @@ mod spotlight;
 mod system_cursor;
 mod tray;
 mod voice;
+mod wobble_pack;
 
 use std::sync::Mutex;
 
@@ -40,6 +45,8 @@ static REGISTERED_GHOST_SHORTCUT: Mutex<Option<String>> = Mutex::new(None);
 static REGISTERED_QUICK_CLIPBOARD_SHORTCUT: Mutex<Option<String>> = Mutex::new(None);
 /// v0.6 F44: 현재 등록된 전역 음성 입력 단축키 (Pro 전용, 동적 재등록·해제용)
 static REGISTERED_VOICE_SHORTCUT: Mutex<Option<String>> = Mutex::new(None);
+/// v0.7 F51: 현재 등록된 워크플로우 전역 단축키 목록 (Pro 전용, 동적 재등록·해제용)
+static REGISTERED_WORKFLOW_SHORTCUTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// `quick-clipboard-ax` 이벤트 페이로드 (N3: 리스너 등록 전 유실 대비 id 포함)
 #[derive(Debug, Clone, serde::Serialize, PartialEq)]
@@ -179,6 +186,131 @@ pub fn register_voice_shortcut(app: &tauri::AppHandle, shortcut: &str) -> Result
         .lock()
         .unwrap_or_else(|e| e.into_inner()) = Some(trimmed.to_string());
     Ok(())
+}
+
+/// v0.7 F51: `workflow-trigger` 이벤트 페이로드 (단축키/예약 트리거)
+#[derive(Debug, Clone, serde::Serialize, PartialEq)]
+pub struct WorkflowTriggerPayload {
+    /// 단조 증가 dedup 키
+    pub id: u64,
+    /// 발생 시각 (UNIX ms, 15초 TTL)
+    pub created_at_ms: u64,
+    pub workflow_id: String,
+    /// "shortcut" | "schedule"
+    pub source: String,
+}
+
+/// v0.7 F51: 말풍선 리스너 등록 전 워크플로우 트리거 유실 방지용 1슬롯 버퍼
+#[derive(Default)]
+pub struct PendingWorkflowTrigger(Mutex<Option<WorkflowTriggerPayload>>);
+
+impl PendingWorkflowTrigger {
+    /// 새 페이로드로 슬롯을 덮어쓴다. (1슬롯)
+    fn store(&self, payload: WorkflowTriggerPayload) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(payload);
+    }
+
+    /// 1회 소비하되 `max_age_ms`보다 오래된 페이로드는 버린다.
+    fn take_fresh(&self, now_ms: u64, max_age_ms: u64) -> Option<WorkflowTriggerPayload> {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+            .filter(|p| now_ms.saturating_sub(p.created_at_ms) <= max_age_ms)
+    }
+}
+
+/// 워크플로우 트리거 버퍼 유효 시간 (15초)
+const WORKFLOW_TRIGGER_MAX_AGE_MS: u64 = 15_000;
+/// 워크플로우 트리거 이벤트 id 발급기
+static WORKFLOW_TRIGGER_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// 리스너 등록 직후 1회 호출: 아직 소비되지 않은 워크플로우 트리거를 꺼낸다. (F51)
+#[tauri::command]
+fn take_pending_workflow_trigger(
+    pending: tauri::State<'_, PendingWorkflowTrigger>,
+) -> Option<WorkflowTriggerPayload> {
+    pending.take_fresh(now_unix_ms(), WORKFLOW_TRIGGER_MAX_AGE_MS)
+}
+
+/// 워크플로우 트리거 발동: 말풍선을 열고 `workflow-trigger` 이벤트로 실행을 요청한다. (Pro 전용)
+/// 실제 단계 실행(원격 시크릿 보류 알림·`mcp_tool` HIL 승인 카드)은 프론트 러너가 담당한다.
+pub(crate) fn emit_workflow_trigger(handle: &tauri::AppHandle, workflow_id: &str, source: &str) {
+    let is_pro = handle
+        .try_state::<license::EntitlementState>()
+        .map(|e| e.is_pro())
+        .unwrap_or(false);
+    if !is_pro {
+        return;
+    }
+    let _ = pet::show_bubble_window(handle);
+    let payload = WorkflowTriggerPayload {
+        id: WORKFLOW_TRIGGER_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1,
+        created_at_ms: now_unix_ms(),
+        workflow_id: workflow_id.to_string(),
+        source: source.to_string(),
+    };
+    if let Some(pending) = handle.try_state::<PendingWorkflowTrigger>() {
+        pending.store(payload.clone());
+    }
+    let _ = handle.emit_to("pet-bubble", "workflow-trigger", payload);
+}
+
+/// v0.7 F51: 워크플로우 전역 단축키 목록을 일괄 재등록한다. (이전 목록 해제 → 새 목록 등록)
+/// 중간 실패 시 이번 호출에서 등록한 단축키를 모두 해제하고 오류를 반환한다. (호출자가 N5 롤백)
+pub fn register_workflow_shortcuts(
+    app: &tauri::AppHandle,
+    list: &[(String, String)],
+) -> Result<(), String> {
+    if list.iter().any(|(_, k)| settings::is_reserved_global_shortcut(k.trim())) {
+        return Err("E19:SHORTCUT_RESERVED".into());
+    }
+    let manager = app.global_shortcut();
+    let mut registered = REGISTERED_WORKFLOW_SHORTCUTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    for previous in registered.drain(..) {
+        let _ = manager.unregister(previous.as_str());
+    }
+    for (workflow_id, key) in list {
+        let trimmed = key.trim().to_string();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let id = workflow_id.clone();
+        let result = manager.on_shortcut(trimmed.as_str(), move |app, _shortcut, event| {
+            if event.state == ShortcutState::Pressed {
+                let handle = app.clone();
+                let id = id.clone();
+                let _ = app.run_on_main_thread(move || {
+                    emit_workflow_trigger(&handle, &id, "shortcut");
+                });
+            }
+        });
+        if let Err(e) = result {
+            for done in registered.drain(..) {
+                let _ = manager.unregister(done.as_str());
+            }
+            return Err(e.to_string());
+        }
+        registered.push(trimmed);
+    }
+    Ok(())
+}
+
+/// 현재 설정·엔타이틀먼트 기준으로 워크플로우 단축키를 재투영한다. (비Pro는 전부 해제 — V30)
+fn reproject_workflow_shortcuts(app: &tauri::AppHandle) {
+    let is_pro = app
+        .try_state::<license::EntitlementState>()
+        .map(|e| e.is_pro())
+        .unwrap_or(false);
+    let Some(state) = app.try_state::<settings::SettingsState>() else {
+        return;
+    };
+    let list = settings::effective_workflow_shortcuts(&state.ai_settings(), is_pro);
+    if let Err(e) = register_workflow_shortcuts(app, &list) {
+        eprintln!("워크플로우 단축키 등록 실패: {e}");
+    }
 }
 
 /// 클립보드 AX 이벤트 id 발급기
@@ -340,9 +472,11 @@ pub fn run() {
         .manage(guard_state)
         .manage(PendingQuickClipboardAx::default())
         .manage(PendingQuickVoiceInput::default())
+        .manage(PendingWorkflowTrigger::default())
         .invoke_handler(tauri::generate_handler![
             take_pending_quick_clipboard_ax,
             take_pending_quick_voice_input,
+            take_pending_workflow_trigger,
             settings::get_settings,
             settings::get_runtime_settings,
             settings::save_settings,
@@ -383,10 +517,24 @@ pub fn run() {
             chat_sessions::export_all_chat_sessions,
             office_doc::reindex_knowledge_folders,
             office_doc::get_knowledge_index_summary,
+            knowledge_index::get_knowledge_index_status,
+            knowledge_index::pause_knowledge_indexing,
+            knowledge_index::search_knowledge_index,
+            app_context::detect_foreground_app_context,
+            local_ocr::check_local_ocr_languages,
+            local_ocr::run_local_ocr_on_file,
+            wobble_pack::export_wobble_pack,
+            wobble_pack::preview_wobble_pack,
+            wobble_pack::apply_wobble_pack_import,
             mcp::test_mcp_server,
             mcp::restart_mcp_server,
             mcp::respond_mcp_tool_approval,
             mcp::respond_mcp_tool_secret_decision,
+            mcp::respond_mcp_batch_approval,
+            mcp::list_mcp_session_allows,
+            mcp::revoke_mcp_session_allow,
+            mcp::preview_claude_desktop_config,
+            mcp::execute_mcp_tool_direct,
             voice::transcribe_voice_audio,
             ai::test_ai_connection,
             ai::list_ai_models,
@@ -513,9 +661,21 @@ pub fn run() {
                         if let Err(e) = register_voice_shortcut(&h, &target) {
                             eprintln!("음성 입력 단축키({target}) 재등록 실패: {e}");
                         }
+                        // v0.7 F51: 워크플로우 단축키도 Pro 여부에 맞춰 재투영 (V30)
+                        reproject_workflow_shortcuts(&h);
+                        // v0.7 F47: 지식 폴더 색인 대상 재구성 (Pro 전환/해제)
+                        knowledge_index::request_reconfigure();
                     });
                 });
+                // v0.7 F47: AI 설정(지식 폴더·OCR 옵션) 변경 시 색인 대상 재구성
+                app.listen_any("ai-settings-changed", move |_| {
+                    knowledge_index::request_reconfigure();
+                });
             }
+            // v0.7 F51: 워크플로우 전역 단축키 초기 등록 (Pro 전용)
+            reproject_workflow_shortcuts(app.handle());
+            // v0.7 F47: 백그라운드 지식 역색인 워커 시작 (스트림 직렬화 큐 밖 전용 스레드)
+            knowledge_index::init(app.handle());
             // 스포트라이트 단축키 등록 및 추적 스레드 시작
             spotlight::init(app.handle())?;
             // 클릭 물결 효과 감지 스레드 시작
@@ -578,6 +738,8 @@ pub fn run() {
             if let tauri::RunEvent::Exit = event {
                 // v0.6 F43: 실행 중인 MCP 자식 프로세스를 모두 kill + wait (고아 프로세스 0건)
                 mcp::shutdown_all();
+                // v0.7 F47: 지식 역색인 워커·폴더 감시 정지
+                knowledge_index::shutdown();
                 system_cursor::restore();
                 spotlight::cleanup(app);
                 if let Some(guard_state) = app.try_state::<InstanceGuardState>() {

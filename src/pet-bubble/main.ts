@@ -39,6 +39,14 @@ import {
   savetodos,
   takependingquickclipboardax,
   takependingquickvoiceinput,
+  getKnowledgeIndexStatus,
+  detectForegroundAppContext,
+  listMcpSessionAllows,
+  revokeMcpSessionAllow,
+  takePendingWorkflowTrigger,
+  executeMcpToolDirect,
+  runLocalOcrOnFile,
+  checkLocalOcrLanguages,
   sendnotetowebhook,
   setclipboardtext,
   getclipboardtext,
@@ -58,6 +66,10 @@ import {
   type AiStreamDonePayload,
   type AiStreamErrorPayload,
   type AiToolApprovalRequiredPayload,
+  type AiToolBatchApprovalRequiredPayload,
+  type AppContextDetectedPayload,
+  type KnowledgeIndexProgressPayload,
+  type WorkflowTriggerPayload,
   type AiToolResultPayload,
   type AxWorkflow,
   type CaptureResult,
@@ -86,6 +98,8 @@ import { isremotecloudprovider, masksecrets, scanforsecrets } from "./secret-gua
 import { buildslashcommands, filterslashcommands, type SlashCommandItem } from "./slash-palette";
 import { speakLocalTts, stopLocalTts, VoiceRecorderController } from "./voice-recorder";
 import { executeAxWorkflow } from "./workflow-runner";
+import { OcrHilController } from "./ocr-hil";
+import { McpBatchApprovalController } from "./mcp-batch-approval";
 
 interface PomodoroCompletePayload {
   completed_phase: "focus" | "break";
@@ -108,6 +122,8 @@ interface ChatMessageItem {
   attachmentNames?: string[];
   toolCalls?: ToolExecutionRecord[];
   workflowName?: string | null;
+  routedProvider?: string | null;
+  fallbackFrom?: string | null;
 }
 
 interface SubmissionSnapshot {
@@ -399,20 +415,95 @@ function resizeinput(): void {
   promptinput.style.height = `${next}px`;
 }
 
-/** 첨부된 캡처 이미지 미리보기 상태를 갱신한다. */
+/** 첨부된 캡처 이미지 미리보기 상태를 갱신한다. (F49 멀티 이미지 최대 4장 지원) */
+let multiImages: CaptureResult[] = [];
+
+function renderMultiImageTray(): void {
+  const tray = document.getElementById("multi-image-tray");
+  const countEl = document.getElementById("multi-image-count");
+  const compareBtn = document.getElementById("btn-compare-run") as HTMLButtonElement | null;
+  const grid = document.getElementById("multi-image-grid");
+  if (!tray || !grid) return;
+
+  if (multiImages.length === 0) {
+    tray.hidden = true;
+    grid.replaceChildren();
+    return;
+  }
+
+  const maxAllowed = ispro ? 4 : 1;
+  if (countEl) countEl.textContent = t("multi_img_count", { count: multiImages.length, max: maxAllowed });
+  if (compareBtn) {
+    compareBtn.textContent = t("btn_compare_run");
+    compareBtn.hidden = multiImages.length < 2;
+  }
+
+  grid.replaceChildren();
+  multiImages.forEach((cap, idx) => {
+    const item = document.createElement("div");
+    item.className = "multi-image-thumb";
+    item.dataset.index = String(idx + 1);
+
+    const img = document.createElement("img");
+    img.src = cap.base64_png.startsWith("data:") ? cap.base64_png : `data:image/png;base64,${cap.base64_png}`;
+    img.alt = cap.target_title || `Image ${idx + 1}`;
+
+    const badge = document.createElement("span");
+    badge.className = "thumb-idx";
+    badge.textContent = String(idx + 1);
+
+    const removeBtn = document.createElement("button");
+    removeBtn.type = "button";
+    removeBtn.className = "thumb-remove";
+    removeBtn.textContent = "×";
+    removeBtn.addEventListener("click", () => {
+      multiImages.splice(idx, 1);
+      pendingcapture = multiImages[0] ?? null;
+      if (multiImages.length === 0) {
+        capturepreviewimg.removeAttribute("src");
+        capturepreviewtitle.textContent = "";
+        capturepreviewel.hidden = true;
+      } else {
+        setpendingcapture(multiImages[0]);
+      }
+      renderMultiImageTray();
+    });
+
+    item.append(img, badge, removeBtn);
+    grid.append(item);
+  });
+
+  tray.hidden = false;
+}
+
 function setpendingcapture(cap: CaptureResult | null): void {
   pendingcapture = cap;
   if (cap) {
+    const maxAllowed = ispro ? 4 : 1;
+    const already = multiImages.some((m) => m.base64_png === cap.base64_png);
+    if (!already) {
+      if (multiImages.length >= maxAllowed) {
+        if (!ispro) {
+          showprobanner();
+        } else {
+          showerror("E23:IMAGES_MAX_4");
+        }
+      } else {
+        multiImages.push(cap);
+      }
+    }
     capturepreviewimg.src = cap.base64_png.startsWith("data:")
       ? cap.base64_png
       : `data:image/png;base64,${cap.base64_png}`;
     capturepreviewtitle.textContent = cap.target_title || t("bubble_target_active");
     capturepreviewel.hidden = false;
   } else {
+    multiImages = [];
     capturepreviewimg.removeAttribute("src");
     capturepreviewtitle.textContent = "";
     capturepreviewel.hidden = true;
   }
+  renderMultiImageTray();
 }
 
 /** 미니 토스트 표시 */
@@ -860,6 +951,8 @@ function tryaddattachment(att: ChatAttachment): boolean {
   return true;
 }
 
+let lastAttachedPdfPath = "";
+
 /** 파일 경로로 첨부 읽기 */
 async function attachfilepath(path: string): Promise<void> {
   const maxAllowed = ispro ? 3 : 1;
@@ -868,10 +961,19 @@ async function attachfilepath(path: string): Promise<void> {
     else showerror("E23:ATTACHMENTS_MAX_3");
     return;
   }
+  if (path.toLowerCase().endsWith(".pdf")) {
+    lastAttachedPdfPath = path;
+  }
   try {
     const att = await readattachmentfile(path);
     tryaddattachment(att);
   } catch (err) {
+    const msg = String(err);
+    if (msg.startsWith("E25:") && path.toLowerCase().endsWith(".pdf")) {
+      const fileName = path.split(/[/\\]/).pop() ?? path;
+      ocrHil.open(path, fileName, 0);
+      return;
+    }
     showerror(err);
   }
 }
@@ -1157,6 +1259,16 @@ function renderchatthread(): void {
         donebadge.className = "chat-done-badge";
         donebadge.textContent = t("bubble_msg_done_badge");
         head.append(donebadge);
+      }
+
+      if (msg.fallbackFrom && msg.routedProvider) {
+        const routeBadge = document.createElement("span");
+        routeBadge.className = "msg-routing-badge";
+        routeBadge.textContent = t("routing_fallback_badge", {
+          from: msg.fallbackFrom,
+          to: msg.routedProvider,
+        });
+        head.append(routeBadge);
       }
 
       // F43 접이식 MCP 툴 결과 배지
@@ -1613,7 +1725,17 @@ function showerror(raw: unknown, diagKind?: DiagnosisKind | null, allowRetry = f
     return;
   }
 
+  if (msg.startsWith("E30:")) {
+    showLocalOnlyBlockBanner();
+    return;
+  }
+
   if (msg.startsWith("E25:")) {
+    if (lastAttachedPdfPath) {
+      const fileName = lastAttachedPdfPath.split(/[/\\]/).pop() ?? lastAttachedPdfPath;
+      ocrHil.open(lastAttachedPdfPath, fileName, 0);
+      return;
+    }
     officewarnbanner.hidden = false;
     errorel.hidden = true;
     responseel.scrollTop = 0;
@@ -1846,6 +1968,7 @@ async function executestreamingsubmission(snap: SubmissionSnapshot): Promise<voi
     });
     renderchatthread();
 
+    const allImages = multiImages.map((m) => m.base64_png);
     await askpetaistream({
       requestId: reqId,
       mode: snap.mode,
@@ -1856,6 +1979,7 @@ async function executestreamingsubmission(snap: SubmissionSnapshot): Promise<voi
       noteProfile: activeNoteProfile || undefined,
       useClipboard: snap.use_clipboard,
       imageBase64,
+      images: allImages.length > 0 ? allImages : undefined,
       targetTitle,
       history: historyToSend,
       aiRole: roleToUse,
@@ -1933,7 +2057,13 @@ function applyaisettingsstate(ai: AiSettingsView): void {
   currentaisettings = ai;
   const role = (ai.ai_role as AiRole) || "general";
   selectedrole = ispro || role === "general" ? role : "general";
-  customskills = Array.isArray(ai.custom_skills) ? ai.custom_skills.slice(0, 4) : [];
+  customskills = Array.isArray(ai.custom_skills) ? ai.custom_skills.slice(0, 12) : [];
+  const localOnlyPill = document.getElementById("local-only-pill");
+  if (localOnlyPill) {
+    const isLocalOnly = ai.routing?.privacy_mode === "local_only";
+    localOnlyPill.textContent = t("local_only_pill");
+    localOnlyPill.hidden = !isLocalOnly;
+  }
   const ghostOp = Math.max(15, Math.min(80, ai.ghost_opacity ?? 36)) / 100;
   bubblerootel.style.setProperty("--ghost-opacity", String(ghostOp));
   renderroles();
@@ -2091,15 +2221,33 @@ window.addEventListener("keydown", (event) => {
   event.preventDefault();
   event.stopPropagation();
 
-  // ① 스트리밍·/wf 워크플로우 중지 / 녹음 취소
+  // ① 스트리밍·/wf 워크플로우 중지 / 녹음 취소 / 로컬 OCR 실행 중 취소
+  if (ocrHil.isRunning()) {
+    ocrHil.cancel();
+    return;
+  }
   if (voiceRecorder.getState() === "recording") {
     voiceRecorder.cancel();
     return;
   }
-  // ② MCP 인라인 승인 카드 거절 — 승인 대기 중에도 스트림은 '진행 중'이므로 일반 스트림 중지보다 먼저 판정해야
-  //    거절(프로세스 미실행) + E27 안내가 나온다 (스트림 취소로 빠지면 E27 없이 중단만 됨)
+  // ② MCP 2.0 병렬 묶음 승인 카드 / 단일 승인 카드 / 로컬 OCR HIL 카드 대기 중 거절
+  if (mcpBatch.isOpen()) {
+    void mcpBatch.rejectAll();
+    return;
+  }
+  if (ocrHil.isActive()) {
+    ocrHil.cancel();
+    return;
+  }
   if (pendingMcpApproval && !mcpapprovalcard.hidden) {
     void rejectPendingMcpApproval();
+    return;
+  }
+  // ③ (MCP) 툴 출력 E24 시크릿 확인 바 또는 E30 로컬 전용 차단 배너
+  const localBlockBannerEl = document.getElementById("local-only-block-banner");
+  if (localBlockBannerEl && !localBlockBannerEl.hidden) {
+    localBlockBannerEl.hidden = true;
+    promptinput.focus();
     return;
   }
   // ③ (MCP) 툴 출력 E24 시크릿 확인 바 — 스트림 대기 중이므로 동일하게 먼저 판정해 cancel 결정 전달
@@ -2758,9 +2906,28 @@ void listen<AiStreamDonePayload>("ai-stream-done", (event) => {
     target.targetTitle = p.target_title || target.targetTitle || null;
     target.sources = p.sources ?? [];
     target.aborted = p.aborted;
+    target.routedProvider = p.routed_provider ?? null;
+    target.fallbackFrom = p.fallback_from ?? null;
     if (p.tool_calls && p.tool_calls.length > 0) {
       target.toolCalls = p.tool_calls;
     }
+  }
+
+  const compactPill = document.getElementById("history-compact-pill");
+  if (compactPill) {
+    if (p.history_compacted) {
+      compactPill.textContent = t("history_compact_pill");
+      compactPill.hidden = false;
+    } else {
+      compactPill.hidden = true;
+    }
+  }
+
+  const streamResumeBar = document.getElementById("stream-resume-bar");
+  if (streamResumeBar) streamResumeBar.hidden = true;
+
+  if (p.fallback_from && p.routed_provider) {
+    showminitoast(t("status_s21_fallback", { from: p.fallback_from, to: p.routed_provider }), 2600);
   }
 
   activerequestid = null;
@@ -2811,10 +2978,35 @@ void listen<AiStreamErrorPayload>("ai-stream-error", (event) => {
   const p = event.payload;
   if (!activerequestid || p.request_id !== activerequestid) return;
   clearPendingMcpUi(p.request_id);
-  rollbackfailedstreamingturn();
-  if (lastsubmission) {
-    restoresubmissiontoinput(lastsubmission);
+
+  // F48 첫 토큰 이후 중단 시 부분 응답 보존 + [다른 모델로 이어서]
+  const streamResumeBar = document.getElementById("stream-resume-bar");
+  const streamResumeHint = document.getElementById("stream-resume-hint");
+  const continueBtn = document.getElementById("btn-continue-other-model") as HTMLButtonElement | null;
+  if (p.partial_text && p.partial_text.trim().length > 0) {
+    const target = messages[messages.length - 1];
+    if (target?.streaming) {
+      target.streaming = false;
+      target.content = p.partial_text;
+      target.aborted = true;
+    }
+    renderchatthread();
+    if (p.can_continue_other_model && p.next_provider && streamResumeBar && continueBtn) {
+      if (streamResumeHint) streamResumeHint.textContent = t("stream_resume_hint");
+      continueBtn.textContent = `${t("btn_continue_other_model")} (${p.next_provider}${p.next_model ? ` · ${p.next_model}` : ""})`;
+      continueBtn.dataset.nextProvider = p.next_provider;
+      continueBtn.dataset.nextModel = p.next_model ?? "";
+      continueBtn.dataset.partialText = p.partial_text;
+      streamResumeBar.hidden = false;
+    }
+  } else {
+    rollbackfailedstreamingturn();
+    if (lastsubmission) {
+      restoresubmissiontoinput(lastsubmission);
+    }
+    if (streamResumeBar) streamResumeBar.hidden = true;
   }
+
   activerequestid = null;
   setbusy(false, false);
   setstatuspill("idle");
@@ -3593,9 +3785,24 @@ void listen<AiToolApprovalRequiredPayload>("ai-tool-approval-required", (event) 
   responseel.scrollTop = responseel.scrollHeight;
 });
 
-void listen<AiToolResultPayload>("ai-tool-result", (event) => {
+/** R2: 서버 기동·tools/list 실패 시 백엔드가 추가로 보내는 필드 (phase="init") */
+type AiToolResultEventPayload = AiToolResultPayload & {
+  phase?: "init";
+  server_id?: string;
+  diagnosis_kind?: string;
+};
+
+void listen<AiToolResultEventPayload>("ai-tool-result", (event) => {
   const p = event.payload;
   if (!activerequestid || p.request_id !== activerequestid) return;
+  if (p.phase === "init") {
+    // R2: 🧰 ON인데 MCP 서버 기동·tools/list 실패 → 도구 없이 답하되 침묵하지 않고 E26 배너 + [🔄 재시작]
+    if (p.server_id) mcpCallServerIds.set(p.call_id, p.server_id);
+    showMcpToolErrorBanner(p);
+    // 배너가 로딩 표시를 숨기므로, 아직 첫 토큰 전이면 로딩을 다시 보여 준다 (답변은 계속 스트리밍됨)
+    if (!hasfirstchunk) loadingel.hidden = false;
+    return;
+  }
   if (pendingMcpApproval && pendingMcpApproval.call_id === p.call_id) {
     pendingMcpApproval = null;
     mcpapprovalcard.hidden = true;
@@ -3764,12 +3971,18 @@ const voiceRecorder = new VoiceRecorderController({
   },
 });
 
+/**
+ * R5: STT 사용 가능 판정 — 백엔드 `voice::effective_stt_base_url`과 동일 기준
+ * - local_whisper: base URL이 비어 있어도 기본값(http://127.0.0.1:8000/v1)으로 동작하므로 설정됨
+ * - custom_endpoint: base URL이 비어 있으면 E28
+ */
 function isSttConfigured(): boolean {
   const voice = currentaisettings?.voice;
   if (!voice || !voice.stt_enabled) return false;
   if (voice.stt_provider === "active_openai") {
     return Boolean(currentaisettings?.provider_configs?.openai?.has_api_key);
   }
+  if (voice.stt_provider === "local_whisper") return true;
   return Boolean(voice.stt_base_url?.trim());
 }
 
@@ -3930,17 +4143,21 @@ wfstopbtn.addEventListener("click", () => {
   abortRunningWorkflow();
 });
 
-async function runWorkflowFromBubble(wf: AxWorkflow, inputArg: string): Promise<void> {
+async function runWorkflowFromBubble(
+  wf: AxWorkflow,
+  inputArg: string,
+  resumeState?: { startIndex: number; stepOutputs: string[]; stepSummaries: string[] },
+): Promise<void> {
   if (busy || isWorkflowRunning) return;
   let initialInput = inputArg.trim();
-  if (!initialInput) {
+  if (!initialInput && !resumeState) {
     try {
       initialInput = (await getclipboardtext()).trim();
     } catch {
       initialInput = "";
     }
   }
-  if (!initialInput) {
+  if (!initialInput && !resumeState) {
     showerror("E15:EMPTY_CLIPBOARD");
     return;
   }
@@ -3948,52 +4165,137 @@ async function runWorkflowFromBubble(wf: AxWorkflow, inputArg: string): Promise<
   isWorkflowRunning = true;
   workflowAbortFlag = false;
   wfprogressbar.hidden = false;
-  renderWorkflowStepper(wf, 0, false);
+  const resumeBarEl = document.getElementById("wf-resume-bar");
+  const varChipsEl = document.getElementById("wf-var-chips");
+  if (resumeBarEl) resumeBarEl.hidden = true;
+  if (varChipsEl) {
+    varChipsEl.hidden = true;
+    varChipsEl.replaceChildren();
+  }
+  renderWorkflowStepper(wf, resumeState?.startIndex ?? 0, false);
 
   try {
-    const result = await executeAxWorkflow(wf, initialInput, {
-      isPro: () => ispro,
-      isAborted: () => workflowAbortFlag,
-      onStepStart: (idx) => {
-        renderWorkflowStepper(wf, idx, false);
-      },
-      onStepDone: (idx) => {
-        renderWorkflowStepper(wf, idx + 1, false);
-      },
-      guardRemoteText: async (text) => {
-        if (!currentaisettings) return text;
-        const cfg = currentaisettings.provider_configs?.[currentaisettings.provider];
-        if (!isremotecloudprovider(currentaisettings.provider, cfg?.base_url ?? "")) {
-          return text;
-        }
-        const scan = scanforsecrets([text]);
-        if (!scan.found) return text;
-        pendingRemoteGuardText = text;
-        secretguarddesc.textContent = t("e24_desc");
-        secretguardsample.textContent = scan.sample;
-        secretguardbar.hidden = false;
-        return await new Promise<string | null>((resolve) => {
-          pendingRemoteGuardResolve = resolve;
-        });
-      },
-      runAiPrompt: async (prompt) => {
-        return await new Promise<{ text: string; aborted: boolean }>((resolve, reject) => {
-          pendingWorkflowStepResolve = resolve;
-          pendingWorkflowStepReject = reject;
-          void runai("chat", {
-            prompt,
-            bypassSecretGuard: true,
-          }).catch((err) => {
-            pendingWorkflowStepResolve = null;
-            pendingWorkflowStepReject = null;
-            reject(err instanceof Error ? err : new Error(String(err)));
+    const result = await executeAxWorkflow(
+      wf,
+      initialInput,
+      {
+        isPro: () => ispro,
+        isAborted: () => workflowAbortFlag,
+        onStepStart: (idx) => {
+          renderWorkflowStepper(wf, idx, false);
+        },
+        onStepDone: (idx) => {
+          renderWorkflowStepper(wf, idx + 1, false);
+        },
+        onVariablesResolved: (vars) => {
+          if (!varChipsEl) return;
+          varChipsEl.replaceChildren();
+          for (const v of vars) {
+            const chip = document.createElement("span");
+            chip.className = "wf-var-chip mono";
+            chip.textContent = v;
+            varChipsEl.append(chip);
+          }
+          varChipsEl.hidden = vars.length === 0;
+        },
+        captureScreenContext: async () => {
+          const cap = await capturescreen();
+          setpendingcapture(cap);
+          return cap.target_title || "screen";
+        },
+        getAttachedFileContext: () => {
+          const first = attachments[0];
+          if (!first) return null;
+          return { path: first.file_path || first.name, text: first.text_content || "" };
+        },
+        runMcpTool: async (step, argsJson) => {
+          const reqId = `wf_mcp_${Date.now()}`;
+          activerequestid = reqId;
+          try {
+            const rec = await executeMcpToolDirect({
+              requestId: reqId,
+              serverId: step.mcp_server_id || "",
+              toolName: step.mcp_tool_name || "",
+              argumentsJson: argsJson,
+            });
+            // 거절·오류 결과를 빈 입력으로 다음 단계에 넘기지 않고 해당 단계에서 중단한다 ([이어서 실행]으로 재시도)
+            if (rec.status === "rejected") throw new Error(`E27:${t("ai_err_e27")}`);
+            if (rec.status === "error") throw new Error(rec.output_preview || "E26:unknown");
+            return rec.output_preview || "";
+          } finally {
+            if (activerequestid === reqId) activerequestid = null;
+          }
+        },
+        runOcrFile: async (filePath) => {
+          const langStatus = await checkLocalOcrLanguages();
+          if (!langStatus.available) throw new Error(t("err_e31_ocr_lang"));
+          const res = await runLocalOcrOnFile(filePath, ispro ? undefined : 5);
+          const scan = scanforsecrets([res.text]);
+          if (scan.found) {
+            pendingRemoteGuardText = res.text;
+            secretguarddesc.textContent = t("e24_desc");
+            secretguardsample.textContent = scan.sample;
+            secretguardbar.hidden = false;
+            const guarded = await new Promise<string | null>((resolve) => {
+              pendingRemoteGuardResolve = resolve;
+            });
+            if (guarded === null) throw new Error("E24:CANCELLED");
+            return guarded;
+          }
+          return res.text;
+        },
+        guardRemoteText: async (text) => {
+          if (!currentaisettings) return text;
+          const cfg = currentaisettings.provider_configs?.[currentaisettings.provider];
+          if (!isremotecloudprovider(currentaisettings.provider, cfg?.base_url ?? "")) {
+            return text;
+          }
+          const scan = scanforsecrets([text]);
+          if (!scan.found) return text;
+          pendingRemoteGuardText = text;
+          secretguarddesc.textContent = t("e24_desc");
+          secretguardsample.textContent = scan.sample;
+          secretguardbar.hidden = false;
+          return await new Promise<string | null>((resolve) => {
+            pendingRemoteGuardResolve = resolve;
           });
-        });
+        },
+        runAiPrompt: async (prompt) => {
+          return await new Promise<{ text: string; aborted: boolean }>((resolve, reject) => {
+            pendingWorkflowStepResolve = resolve;
+            pendingWorkflowStepReject = reject;
+            void runai("chat", {
+              prompt,
+              bypassSecretGuard: true,
+            }).catch((err) => {
+              pendingWorkflowStepResolve = null;
+              pendingWorkflowStepReject = null;
+              reject(err instanceof Error ? err : new Error(String(err)));
+            });
+          });
+        },
       },
-    });
+      resumeState,
+    );
 
     if (result.aborted) {
       renderWorkflowStepper(wf, result.completedSteps, true);
+      if (result.failedStepIndex !== undefined && resumeBarEl) {
+        const errSpan = document.getElementById("wf-resume-error");
+        const resumeBtn = document.getElementById("btn-wf-resume") as HTMLButtonElement | null;
+        if (errSpan) errSpan.textContent = result.errorMessage || t("s8_stopped");
+        if (resumeBtn) {
+          resumeBtn.textContent = t("wf_resume_btn", { step: result.failedStepIndex + 1 });
+          resumeBtn.onclick = () => {
+            void runWorkflowFromBubble(wf, initialInput, {
+              startIndex: result.failedStepIndex!,
+              stepOutputs: result.stepOutputs,
+              stepSummaries: result.stepSummaries,
+            });
+          };
+        }
+        resumeBarEl.hidden = false;
+      }
       showminitoast(t("s8_stopped"), 2200);
     } else {
       showminitoast(
@@ -4019,3 +4321,279 @@ async function runWorkflowFromBubble(wf: AxWorkflow, inputArg: string): Promise<
     workflowAbortFlag = false;
   }
 }
+
+// ==================== v0.7.0 컨트롤러 & 이벤트 (V15~V18) ====================
+
+const ocrHil = new OcrHilController({
+  isPro: () => ispro,
+  onSuccess: (res) => {
+    const scan = scanforsecrets([res.text]);
+    if (scan.found) {
+      pendingRemoteGuardText = res.text;
+      secretguarddesc.textContent = t("e24_desc");
+      secretguardsample.textContent = scan.sample;
+      secretguardbar.hidden = false;
+      pendingRemoteGuardResolve = (guarded) => {
+        if (guarded !== null) {
+          tryaddattachment({
+            kind: "office",
+            name: `${res.file_name} (${res.pages_processed}p · OCR)`,
+            size_bytes: guarded.length,
+            text_content: guarded,
+            file_path: res.file_path,
+            doc_type: "pdf",
+            page_or_sheet_count: res.pages_processed,
+            ocr: true,
+          });
+          showminitoast(t("status_s18_ocr_done", { pages: res.pages_processed }), 2400);
+        }
+      };
+      return;
+    }
+    tryaddattachment({
+      kind: "office",
+      name: `${res.file_name} (${res.pages_processed}p · OCR)`,
+      size_bytes: res.text.length,
+      text_content: res.text,
+      file_path: res.file_path,
+      doc_type: "pdf",
+      page_or_sheet_count: res.pages_processed,
+      ocr: true,
+    });
+    showminitoast(t("status_s18_ocr_done", { pages: res.pages_processed }), 2400);
+  },
+  onCaptureFallback: () => {
+    void openregionselector();
+  },
+  onError: (code, msg) => {
+    if (code !== "E31") showerror(msg);
+  },
+  onCancel: () => {
+    promptinput.focus();
+  },
+});
+
+const mcpBatch = new McpBatchApprovalController({
+  onSubmitted: (approvedCount) => {
+    if (approvedCount > 0) {
+      void refreshMcpSessionChips();
+    }
+  },
+  onRejectedAll: () => {
+    showminitoast(t("s8_stopped"), 2000);
+  },
+  onError: (msg) => showerror(msg),
+});
+
+async function refreshMcpSessionChips(): Promise<void> {
+  const container = document.getElementById("mcp-session-chips");
+  if (!container) return;
+  try {
+    const entries = await listMcpSessionAllows();
+    if (entries.length === 0) {
+      container.hidden = true;
+      container.replaceChildren();
+      return;
+    }
+    container.replaceChildren();
+    for (const e of entries) {
+      const chip = document.createElement("span");
+      chip.className = "mcp-session-chip";
+      chip.textContent = t("mcp_session_chip", { tool: e.tool_name });
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.textContent = t("mcp_session_revoke");
+      btn.addEventListener("click", () => {
+        void revokeMcpSessionAllow(e.server_id, e.tool_name).then(() => refreshMcpSessionChips());
+      });
+      chip.append(btn);
+      container.append(chip);
+    }
+    container.hidden = false;
+  } catch {
+    container.hidden = true;
+  }
+}
+
+function showLocalOnlyBlockBanner(): void {
+  const banner = document.getElementById("local-only-block-banner");
+  const msgEl = document.getElementById("local-block-msg");
+  const switchBtn = document.getElementById("btn-local-switch-ollama");
+  const settingsBtn = document.getElementById("btn-local-open-settings");
+  const closeBtn = document.getElementById("btn-local-block-close");
+  if (!banner || !msgEl) return;
+  msgEl.textContent = t("err_e30_local_only");
+  if (switchBtn) {
+    switchBtn.textContent = t("btn_switch_local_ollama");
+    switchBtn.onclick = async () => {
+      if (currentaisettings) {
+        const updated = await saveaisettings({
+          ...(currentaisettings as unknown as AiSettingsUpdateInput),
+          provider: "ollama",
+        });
+        applyaisettingsstate(updated);
+      }
+      banner.hidden = true;
+    };
+  }
+  if (settingsBtn) {
+    settingsBtn.textContent = t("btn_open_privacy_settings");
+    settingsBtn.onclick = () => {
+      void opensettingswindow();
+      banner.hidden = true;
+    };
+  }
+  if (closeBtn) {
+    closeBtn.onclick = () => {
+      banner.hidden = true;
+    };
+  }
+  banner.hidden = false;
+}
+
+let prevIndexState: string | null = null;
+function applyKnowledgeIndexProgress(status: KnowledgeIndexProgressPayload): void {
+  const bar = document.getElementById("bg-index-bar");
+  const label = document.getElementById("bg-index-label");
+  const fill = document.getElementById("bg-index-fill");
+  const settingsBtn = document.getElementById("btn-bg-index-settings");
+  if (!bar || !label || !fill) return;
+
+  if (status.state === "indexing" && status.total_files > 0) {
+    const pct = Math.min(100, Math.round((status.processed_files / status.total_files) * 100));
+    label.textContent = `${t("bg_index_progress", { done: status.processed_files, total: status.total_files })} · ${t("bg_index_ready_hint", { done: status.processed_files })}`;
+    fill.style.width = `${pct}%`;
+    if (settingsBtn) {
+      settingsBtn.textContent = t("bg_index_view_settings");
+      settingsBtn.onclick = () => void opensettingswindow();
+    }
+    bar.hidden = false;
+  } else {
+    bar.hidden = true;
+    if (prevIndexState === "indexing" && status.state === "idle") {
+      showminitoast(t("status_s17_index_done", { count: status.total_files }), 2600);
+      if (status.failures.length > 0) {
+        showminitoast(t("err_e34_index_skipped"), 3000);
+      }
+    }
+  }
+  prevIndexState = status.state;
+}
+
+function applyAppContext(ctx: AppContextDetectedPayload): void {
+  const bar = document.getElementById("app-context-bar");
+  const chip = document.getElementById("app-context-chip");
+  const roleEl = document.getElementById("app-context-role");
+  const skillsEl = document.getElementById("app-context-skills");
+  const closeBtn = document.getElementById("btn-app-context-close");
+  if (!bar || !chip || !roleEl || !skillsEl) return;
+
+  if (ctx.blocked || !ctx.profile) {
+    bar.hidden = true;
+    return;
+  }
+  chip.textContent = `💻 ${ctx.profile.display_name}`;
+  chip.title = t("app_ctx_tooltip");
+  const roleKey = ROLE_LABEL_KEYS[ctx.profile.recommended_role as AiRole];
+  roleEl.textContent = `${t("app_ctx_role_prefix")} ${roleKey ? t(roleKey) : ctx.profile.recommended_role}`;
+  skillsEl.replaceChildren();
+  for (const sid of (ctx.profile.recommended_skill_ids ?? []).slice(0, 2)) {
+    const skill = customskills.find((s) => s.id === sid);
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "app-skill-chip";
+    btn.textContent = skill ? skill.label : sid;
+    btn.addEventListener("click", () => {
+      if (skill) {
+        promptinput.value = skill.prompt;
+        promptinput.focus();
+      }
+      bar.hidden = true;
+    });
+    skillsEl.append(btn);
+  }
+  if (closeBtn) {
+    closeBtn.onclick = () => {
+      bar.hidden = true;
+    };
+  }
+  bar.hidden = false;
+}
+
+document.getElementById("btn-compare-run")?.addEventListener("click", () => {
+  if (multiImages.length < 2) return;
+  const prompt = promptinput.value.trim() || t("compare_prompt_default", { count: multiImages.length });
+  void runai("screen_analyze", { prompt });
+});
+
+document.getElementById("btn-continue-other-model")?.addEventListener("click", async () => {
+  const btn = document.getElementById("btn-continue-other-model") as HTMLButtonElement | null;
+  const streamResumeBar = document.getElementById("stream-resume-bar");
+  const nextProvider = btn?.dataset.nextProvider;
+  const nextModel = btn?.dataset.nextModel;
+  const partialText = btn?.dataset.partialText ?? "";
+  if (!nextProvider) return;
+  if (streamResumeBar) streamResumeBar.hidden = true;
+  await runai("chat", {
+    prompt: `Continue seamlessly from this partial answer:\n\n${partialText}`,
+    bypassSecretGuard: false,
+  });
+  void nextModel;
+});
+
+void listen<KnowledgeIndexProgressPayload>("knowledge-index-progress", (event) => {
+  applyKnowledgeIndexProgress(event.payload);
+});
+
+void listen<AppContextDetectedPayload>("app-context-detected", (event) => {
+  applyAppContext(event.payload);
+});
+
+void listen<AiToolBatchApprovalRequiredPayload>("ai-tool-batch-approval-required", (event) => {
+  const p = event.payload;
+  if (!activerequestid || p.request_id !== activerequestid) return;
+  mcpBatch.open(p);
+  responseel.scrollTop = responseel.scrollHeight;
+});
+
+function handleWorkflowTrigger(payload: WorkflowTriggerPayload): void {
+  const wf = (currentaisettings?.ax_workflows ?? []).find((w) => w.id === payload.workflow_id);
+  if (!wf) return;
+  if (payload.source === "schedule") {
+    const holdBanner = document.getElementById("wf-trigger-hold-banner");
+    const holdMsg = document.getElementById("wf-hold-msg");
+    const contBtn = document.getElementById("btn-wf-hold-continue");
+    const disBtn = document.getElementById("btn-wf-hold-dismiss");
+    // 예약 트리거는 사용자 확인(HIL) 없이 실행하지 않는다 — 보류 배너 DOM이 없으면 실행하지 않고 종료 (fail-closed)
+    if (!holdBanner || !holdMsg || !contBtn) return;
+    {
+      holdMsg.textContent = `${wf.name} — ${t("wf_hold_banner")}`;
+      contBtn.textContent = t("wf_hold_continue");
+      contBtn.onclick = () => {
+        holdBanner.hidden = true;
+        void runWorkflowFromBubble(wf, "");
+      };
+      if (disBtn) {
+        disBtn.onclick = () => {
+          holdBanner.hidden = true;
+        };
+      }
+      holdBanner.hidden = false;
+      return;
+    }
+  }
+  void runWorkflowFromBubble(wf, "");
+}
+
+void listen<WorkflowTriggerPayload>("workflow-trigger", (event) => {
+  handleWorkflowTrigger(event.payload);
+});
+
+void getKnowledgeIndexStatus().then(applyKnowledgeIndexProgress).catch(() => {});
+void detectForegroundAppContext().then(applyAppContext).catch(() => {});
+void refreshMcpSessionChips();
+void takePendingWorkflowTrigger()
+  .then((pending) => {
+    if (pending) handleWorkflowTrigger(pending);
+  })
+  .catch(() => {});

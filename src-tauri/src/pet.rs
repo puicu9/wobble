@@ -580,6 +580,8 @@ pub fn show_bubble_window(app: &AppHandle) -> Result<(), String> {
     let Some(bubble) = app.get_webview_window(BUBBLE_LABEL) else {
         return Err("pet-bubble 창을 찾을 수 없습니다.".into());
     };
+    // v0.7 F49 치명 함정 #2: show()/set_focus()로 포그라운드가 wobble.exe로 바뀌기 전에 1회만 앱 인식 (OFF면 조회 0회)
+    crate::app_context::detect_and_emit_on_open(app);
 
     let rect = *PET_RECT.lock().unwrap_or_else(|e| e.into_inner());
     let rect = match rect {

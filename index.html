@@ -406,9 +406,30 @@
               </div>
               <div class="index-summary-actions">
                 <span id="ai-knowledge-index-updated" class="form-note mono"></span>
+                <button type="button" id="ai-knowledge-pause-btn" aria-pressed="false" data-i18n="ai_knowledge_pause">⏸ 일시정지</button>
                 <button type="button" id="ai-knowledge-reindex-btn" data-i18n="ai_knowledge_reindex_btn">🔄 다시 색인</button>
               </div>
             </div>
+            <div id="ai-knowledge-progress-box" class="bg-index-progress-box" role="status" aria-live="polite" hidden>
+              <div class="bg-index-progress-head">
+                <span id="ai-knowledge-progress-label" class="mono"></span>
+                <span class="bg-index-feature-pills">
+                  <span class="index-pill" data-i18n="ai_knowledge_watching">👁 폴더 변경 자동 감지</span>
+                  <span class="index-pill" data-i18n="ai_knowledge_ko_ngram">🇰🇷 한국어 조사 + 2-gram</span>
+                  <span class="index-pill" data-i18n="ai_knowledge_pdf_iso">🛡 PDF 서브프로세스 격리</span>
+                </span>
+              </div>
+              <div class="bg-index-track"><div id="ai-knowledge-progress-fill" class="bg-index-fill"></div></div>
+            </div>
+            <label class="checkbox-field">
+              <input type="checkbox" id="ai-knowledge-ollama-embed" />
+              <span data-i18n="ai_knowledge_ollama_embed">로컬 Ollama (127.0.0.1) 임베딩 재순위 사용 (외부 임베딩 API 전송 없음)</span>
+              <span class="pro-badge" data-i18n="pro_badge">PRO</span>
+            </label>
+            <details id="ai-knowledge-failures" class="knowledge-failures-details" hidden>
+              <summary id="ai-knowledge-failures-summary"></summary>
+              <ul id="ai-knowledge-failures-list" class="knowledge-failures-list"></ul>
+            </details>
             <div id="ai-knowledge-list" class="knowledge-list"></div>
             <div class="upload-actions">
               <button type="button" id="ai-knowledge-add-btn" data-i18n="btn_add_knowledge_folder">+ 폴더 추가…</button>
@@ -417,15 +438,127 @@
           </div>
         </fieldset>
 
-        <!-- V13 로컬 MCP(stdio) 서버 관리 -->
+        <!-- V19 스마트 라우팅 & 프라이버시 우선 폴백 (F48) -->
+        <fieldset id="ai-routing-fieldset">
+          <legend><span data-i18n="ai_routing_title">멀티 프로바이더 스마트 라우팅 &amp; 프라이버시 우선 폴백</span></legend>
+          <div data-banner-slot="ai-routing"></div>
+          <div class="field-stack">
+            <div class="routing-privacy-group" role="radiogroup">
+              <label class="radio-pill">
+                <input type="radio" name="privacy_mode" value="standard" checked />
+                <span data-i18n="ai_privacy_standard">표준 (standard)</span>
+              </label>
+              <label class="radio-pill">
+                <input type="radio" name="privacy_mode" value="local_preferred" />
+                <span data-i18n="ai_privacy_local_preferred">로컬 우선 (local_preferred)</span>
+              </label>
+              <label class="radio-pill">
+                <input type="radio" name="privacy_mode" value="local_only" />
+                <span data-i18n="ai_privacy_local_only">로컬 전용 (local_only)</span>
+              </label>
+            </div>
+            <div id="local-only-policy-card" class="local-only-policy-card" hidden>
+              <p data-i18n="ai_local_only_card">로컬 전용 모드 활성화: 원격 클라우드 LLM · 원격 STT · 웹훅 · 원격 MCP 요청을 모두 차단(E30)하고 로컬 Ollama/로컬 도구만 사용합니다.</p>
+            </div>
+            <label class="checkbox-field">
+              <input type="checkbox" id="routing-allow-cloud-fallback" />
+              <span data-i18n="ai_routing_allow_cloud">로컬 모델(Ollama) 실패 시 클라우드 모델로 자동 폴백 허용</span>
+            </label>
+            <p class="form-note" data-i18n="ai_routing_allow_cloud_desc">기본 꺼짐 — 로컬 질문이 의도치 않게 클라우드로 전송되지 않도록 보호합니다.</p>
+            <div id="routing-chain-list" class="routing-chain-list"></div>
+            <p class="form-note" data-i18n="ai_routing_chain_hint">첫 토큰 수신 전 장애(429·5xx·E20)에만 자동 전환하며, 원격 폴백 직전 E24 시크릿 검사를 재실행합니다.</p>
+            <div id="routing-rules-box" class="routing-rules-box">
+              <strong data-i18n="ai_routing_rules_title">작업별 라우팅 규칙 (PRO)</strong>
+              <div class="routing-rules-grid">
+                <label class="field">
+                  <span data-i18n="ai_routing_vision_label">이미지 첨부 시 비전 모델</span>
+                  <select id="routing-vision-provider">
+                    <option value="">Auto</option>
+                    <option value="gemini">Gemini</option>
+                    <option value="openai">OpenAI</option>
+                    <option value="claude">Claude</option>
+                    <option value="ollama">Ollama</option>
+                    <option value="openai_compat">OpenAI Compat</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span data-i18n="ai_routing_long_label">긴 컨텍스트 모델</span>
+                  <select id="routing-long-provider">
+                    <option value="">Auto</option>
+                    <option value="gemini">Gemini</option>
+                    <option value="openai">OpenAI</option>
+                    <option value="claude">Claude</option>
+                    <option value="ollama">Ollama</option>
+                    <option value="openai_compat">OpenAI Compat</option>
+                  </select>
+                </label>
+              </div>
+              <label class="checkbox-field">
+                <input type="checkbox" id="routing-secret-local" checked />
+                <span data-i18n="ai_routing_secret_local">E24 시크릿 감지 시 로컬 Ollama로 자동 전환</span>
+              </label>
+            </div>
+            <label class="checkbox-field">
+              <input type="checkbox" id="routing-compact-enabled" />
+              <span data-i18n="ai_routing_compact_label">12메시지 초과 시 오래된 턴 로컬 요약 (PRO)</span>
+            </label>
+            <div class="upload-actions">
+              <button type="button" id="ai-routing-save-btn" class="primary" data-i18n="ai_mcp_save">저장</button>
+            </div>
+          </div>
+        </fieldset>
+
+        <!-- V19 비침습 앱 인식 컨텍스트 · 멀티비전 · OS 내장 로컬 OCR (F49) -->
+        <fieldset id="ai-app-context-fieldset">
+          <legend><span data-i18n="ai_app_ctx_title">비침습 앱 인식 컨텍스트 · 멀티비전 · OS 내장 로컬 OCR</span></legend>
+          <div data-banner-slot="ai-app-context"></div>
+          <div class="field-stack">
+            <p class="form-note" data-i18n="ai_app_ctx_notice">기본 꺼짐 · 말풍선을 열 때 1회만 활성 앱 실행 파일명(exe)만 조회합니다. 상시 감시나 창 내용 읽기를 수행하지 않습니다.</p>
+            <label class="checkbox-field">
+              <input type="checkbox" id="app-context-enabled" />
+              <span data-i18n="ai_app_ctx_enable">앱 인식 컨텍스트 활성화 (기본 OFF)</span>
+            </label>
+            <div id="app-profiles-builtin" class="app-profiles-builtin" data-i18n="ai_app_ctx_builtin">내장 프로필 5종: VS Code · Excel · Outlook · 브라우저 · 터미널</div>
+            <div id="app-profiles-custom" class="app-profiles-custom"></div>
+            <strong class="field-subhead" data-i18n="ai_app_ctx_blocklist_title">보안 보호 차단 목록 (조회 및 캡처 완전 차단)</strong>
+            <div id="app-context-blocklist" class="app-blocklist-chips"></div>
+            <div class="upload-actions">
+              <input type="text" id="app-block-add-input" data-i18n-ph="ai_app_ctx_block_add_ph" placeholder="차단할 exe명 입력 (예: slack.exe)" />
+              <button type="button" id="app-block-add-btn" data-i18n="ai_app_ctx_block_add_btn">+ 차단 앱 추가</button>
+            </div>
+            <div id="ocr-lang-status" class="ocr-lang-status"></div>
+            <label class="checkbox-field">
+              <input type="checkbox" id="ocr-bg-folder-enabled" />
+              <span data-i18n="ai_ocr_bg_folder">지식 폴더 스캔 PDF 백그라운드 OCR (PRO · 별도 모델 다운로드 0MB)</span>
+            </label>
+            <div class="upload-actions">
+              <button type="button" id="ai-app-context-save-btn" class="primary" data-i18n="ai_mcp_save">저장</button>
+            </div>
+          </div>
+        </fieldset>
+
+        <!-- V13 / V20 MCP 2.0 서버 관리 (로컬 stdio + 원격 Streamable HTTP + Claude 가져오기) -->
         <fieldset id="ai-mcp-fieldset">
-          <legend><span data-i18n="ai_mcp_title">로컬 MCP 도구 (stdio)</span> <span class="badge" id="ai-mcp-count">0/1</span></legend>
+          <legend><span data-i18n="ai_mcp2_title">MCP 2.0 도구 (로컬 stdio + 원격 Streamable HTTP)</span> <span class="badge" id="ai-mcp-count">0/1</span></legend>
           <div data-banner-slot="ai-mcp"></div>
           <div class="field-stack">
-            <p class="form-note" data-i18n="ai_mcp_desc">JSON 파일 편집 없이 GUI로 로컬 stdio MCP 서버를 연결하세요. 모든 도구 실행은 매번 승인 카드를 거칩니다.</p>
+            <p class="form-note" data-i18n="ai_mcp2_http_security">원격 MCP 전송 인자는 매번 E24 시크릿 검사를 거치며, 원격 서버 툴은 세션 허용이 불가해 매 호출 필수 승인됩니다.</p>
+            <div id="claude-import-preview" class="claude-import-preview" tabindex="-1" hidden>
+              <div class="claude-import-title-row">
+                <strong data-i18n="ai_claude_preview_title">claude_desktop_config.json 가져오기 미리보기</strong>
+                <span id="claude-import-path" class="form-note mono"></span>
+              </div>
+              <div id="claude-import-list" class="claude-import-list"></div>
+              <div class="upload-actions">
+                <button type="button" id="btn-claude-import-apply" class="primary" data-i18n="ai_claude_preview_apply">✓ 선택한 서버 등록</button>
+                <button type="button" id="btn-claude-import-cancel" data-i18n="ocr_hil_cancel">✕ 취소</button>
+              </div>
+            </div>
             <div id="ai-mcp-list" class="mcp-server-list"></div>
             <div class="upload-actions">
+              <button type="button" id="btn-mcp-import-claude" data-i18n="ai_mcp2_import_claude">📥 claude_desktop_config.json 가져오기</button>
               <button type="button" id="ai-mcp-add-btn" data-i18n="ai_mcp_add">+ MCP 서버 추가</button>
+              <button type="button" id="btn-mcp-add-http" data-i18n="ai_mcp2_add_http">+ 원격 HTTP (PRO)</button>
               <button type="button" id="ai-mcp-save-btn" class="primary" data-i18n="ai_mcp_save">MCP 설정 저장</button>
             </div>
           </div>
@@ -619,6 +752,30 @@
             <div class="upload-actions">
               <button type="button" id="ai-workflow-add-btn" data-i18n="ai_wf_add">+ 워크플로우 추가</button>
               <button type="button" id="ai-workflows-save-btn" class="primary" data-i18n="ai_wf_save">워크플로우 저장</button>
+            </div>
+            <p class="form-note mono" data-i18n="wf_var_hint">변수 6종: {{input}}, {{clipboard}}, {{date}}, {{prev[1]}}, {{screen}}, {{file}}</p>
+          </div>
+        </fieldset>
+
+        <!-- V20 .wobblepack 스킬·워크플로우 팩 v2 (F51) -->
+        <fieldset id="ai-pack-fieldset">
+          <legend><span data-i18n="ai_pack_title">.wobblepack 스킬·워크플로우 팩 v2</span></legend>
+          <div class="field-stack">
+            <div class="upload-actions">
+              <button type="button" id="btn-pack-export" data-i18n="ai_pack_export">📤 .wobblepack 내보내기 (PRO)</button>
+              <button type="button" id="btn-pack-import" data-i18n="ai_pack_import">📥 .wobblepack 가져오기</button>
+            </div>
+            <p id="pack-import-error" class="form-error" role="alert" hidden></p>
+            <div id="pack-import-review" class="pack-import-review" tabindex="-1" hidden>
+              <div class="pack-review-head">
+                <span id="pack-sig-badge" class="pack-sig-badge" data-verified="false"></span>
+                <span id="pack-review-meta" class="form-note"></span>
+              </div>
+              <div id="pack-perm-disabled-box" class="pack-perm-disabled-box"></div>
+              <div class="upload-actions">
+                <button type="button" id="btn-pack-confirm-import" class="primary" data-i18n="ai_pack_confirm_import">✓ 안전하게 가져오기</button>
+                <button type="button" id="btn-pack-cancel-import" data-i18n="ocr_hil_cancel">✕ 취소</button>
+              </div>
             </div>
           </div>
         </fieldset>

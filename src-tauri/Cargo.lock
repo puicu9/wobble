@@ -5168,7 +5168,7 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 
 [[package]]
 name = "wobble"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "lopdf",
  "quick-xml 0.37.5",
@@ -5181,6 +5181,7 @@ dependencies = [
  "tauri-plugin-global-shortcut",
  "tauri-plugin-opener",
  "tauri-plugin-store",
+ "windows",
  "windows-sys 0.61.2",
  "zip",
 ]

@@ -26,7 +26,7 @@ LangString webview2DownloadSuccess ${LANG_KOREAN} "WebView2 설치 도구를 다
 LangString webview2Downloading ${LANG_KOREAN} "WebView2 설치 도구를 다운로드하는 중..."
 LangString webview2InstallError ${LANG_KOREAN} "오류: WebView2 설치에 실패했습니다. (종료 코드: $Webview2InstallExitCode)"
 LangString webview2InstallSuccess ${LANG_KOREAN} "WebView2를 설치했습니다."
-LangString deleteAppData ${LANG_KOREAN} "사용자 설정·대화 기록·지식 폴더 캐시·저장한 커서·펫 이미지도 함께 삭제"
+LangString deleteAppData ${LANG_KOREAN} "사용자 설정·대화 기록·지식 폴더 캐시·지식 역색인(knowledge_index.json)·저장한 커서·펫 이미지도 함께 삭제"
 LangString instHeader ${LANG_KOREAN} "Wobble 설치 중"
 LangString instSubheader ${LANG_KOREAN} "Wobble을 설치하는 동안 잠시 기다려 주세요."
 LangString instFinishHeader ${LANG_KOREAN} "설치 완료"

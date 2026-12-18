@@ -49,9 +49,13 @@ pub struct ToolExecutionRecord {
     pub server_name: String,
     pub tool_name: String,
     pub arguments_preview: String,
-    /// "approved" | "rejected" | "error"
+    /// "approved" | "rejected" | "error" | "session_allowed"
     pub status: String,
     pub output_preview: Option<String>,
+    /// v0.7 F50: "stdio" | "http"
+    pub transport: Option<String>,
+    /// v0.7 F50: "readonly" | "destructive" | "remote" | "default"
+    pub risk: Option<String>,
 }
 
 /// 영구 대화 메시지 레코드 (F40)
@@ -75,6 +79,12 @@ pub struct ChatMessageRecord {
     pub tool_calls: Vec<ToolExecutionRecord>,
     /// v0.6 F45: 워크플로우 실행으로 생성된 메시지면 워크플로우 이름
     pub workflow_name: Option<String>,
+    /// v0.7 F48: 실제 응답 프로바이더 (라우팅 결과)
+    pub routed_provider: Option<String>,
+    /// v0.7 F48: 폴백 발생 시 원래 프로바이더 (S-21 배지)
+    pub fallback_from: Option<String>,
+    /// v0.7 F48: 12메시지 초과 로컬 압축 적용 여부
+    pub history_compacted: bool,
 }
 
 /// 영구 대화 세션 (F40)
@@ -755,6 +765,8 @@ mod tests {
                 arguments_preview: "{\"path\":\"a.md\"}".into(),
                 status: "approved".into(),
                 output_preview: Some("ok".into()),
+                transport: Some("stdio".into()),
+                risk: Some("readonly".into()),
             }],
             workflow_name: Some("요약 → 노트 저장".into()),
             ..Default::default()
