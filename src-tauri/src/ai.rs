@@ -1,20 +1,24 @@
 //! WinHTTP 기반 멀티 프로바이더 AI 클라이언트 & 캐릭터 페르소나 프롬프트
 
+use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_opener::OpenerExt;
 
+use crate::chat_sessions::SourceCitation;
 use crate::clipboard_util;
 use crate::license::EntitlementState;
 use crate::pet::{self, PetMood};
 use crate::screen_capture;
-use crate::settings::{self, AiSettings, SettingsState};
+use crate::settings::{self, AiSettings, AiSettingsUpdateInput, SettingsState};
 
 /// 다턴 대화 히스토리 최대 메시지 수 (최근 6턴 = 사용자 6 + AI 6 = 12메시지)
 const MAX_HISTORY_MESSAGES: usize = 12;
@@ -48,6 +52,7 @@ pub fn default_model_for(provider: &str) -> &'static str {
         "openai" => "gpt-4o-mini",
         "claude" => "claude-3-5-haiku-latest",
         "ollama" => "llama3.2-vision",
+        "openai_compat" => "gpt-4o-mini",
         _ => "gemini-2.5-flash",
     }
 }
@@ -68,44 +73,38 @@ pub async fn ask_pet_ai(
     ai_role: Option<String>,
     custom_prompt: Option<String>,
 ) -> Result<AiResponse, String> {
+    // N2: 오류 상세를 현재 UI 언어로 현지화
+    let result = ask_pet_ai_impl(app.clone(), mode, prompt, include_screen, include_notes, note_profile, use_clipboard, image_base64, target_title, history, ai_role, custom_prompt).await;
+    localize_result(&app, result)
+}
+
+async fn ask_pet_ai_impl(
+    app: AppHandle,
+    mode: String,
+    prompt: Option<String>,
+    include_screen: Option<bool>,
+    include_notes: Option<bool>,
+    note_profile: Option<String>,
+    use_clipboard: Option<bool>,
+    image_base64: Option<String>,
+    target_title: Option<String>,
+    history: Option<Vec<ChatTurn>>,
+    ai_role: Option<String>,
+    custom_prompt: Option<String>,
+) -> Result<AiResponse, String> {
     let settings_state = app.state::<SettingsState>();
     let ai_settings = settings_state.ai_settings();
     let is_pro = app.state::<EntitlementState>().is_pro();
     let pet_settings = settings_state.effective_pet_settings(is_pro);
     let lang = settings_state.language_info().resolved;
 
-    // 역할 게이팅: 비Pro 사용자가 전문 역할을 명시 요청하면 E10 반환(V29/V30)
-    let resolved_role = if let Some(ref req_role) = ai_role {
-        let norm = req_role.trim().to_ascii_lowercase();
-        if !is_pro && matches!(norm.as_str(), "dev" | "writer" | "tutor" | "coach") {
-            return Err("E10:PRO_REQUIRED".into());
-        }
-        if matches!(
-            norm.as_str(),
-            "general" | "dev" | "writer" | "tutor" | "coach"
-        ) {
-            norm
-        } else {
-            "general".into()
-        }
-    } else if is_pro {
-        ai_settings.ai_role.clone()
-    } else {
-        "general".into()
-    };
+    // 역할·커스텀 스킬 게이팅 (비Pro 명시 요청 시 E10 — V29/V30)
+    let (resolved_role, custom_skill_prompt) =
+        resolve_role_and_skill(ai_role, custom_prompt, &ai_settings, is_pro)?;
 
-    // 커스텀 스킬 프롬프트 게이팅: 비Pro 사용자는 E10 반환
-    let custom_skill_prompt = custom_prompt
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
-    if custom_skill_prompt.is_some() && !is_pro {
-        return Err("E10:PRO_REQUIRED".into());
-    }
-
-    // 클라우드 프로바이더는 API 키가 필수
-    if ai_settings.provider != "ollama" && ai_settings.api_key.trim().is_empty() {
-        return Err("E14:API_KEY_MISSING".into());
-    }
+    // 활성 프로바이더 슬롯 해석 및 키/엔드포인트 사전 검증 (E14/E21)
+    let target = ProviderTarget::from_settings(&ai_settings);
+    target.ensure_ready()?;
 
     let normalized_mode = mode.trim().to_ascii_lowercase();
     let is_clipboard_mode = matches!(
@@ -203,14 +202,15 @@ pub async fn ask_pet_ai(
         }
     }
 
-    let provider = ai_settings.provider.clone();
+    let provider = target.provider.clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
+        let images: Vec<String> = image_b64.into_iter().collect();
         send_ai_request(
-            &ai_settings,
+            &target,
             &system_prompt,
             &history_turns,
             &final_user_prompt,
-            image_b64.as_deref(),
+            &images,
         )
     })
     .await
@@ -239,6 +239,40 @@ pub async fn ask_pet_ai(
             }
         }
     }
+}
+
+/// 요청 역할과 커스텀 스킬 프롬프트를 엔타이틀먼트 기준으로 해석한다. (비Pro 명시 요청 시 E10)
+fn resolve_role_and_skill(
+    ai_role: Option<String>,
+    custom_prompt: Option<String>,
+    ai_settings: &AiSettings,
+    is_pro: bool,
+) -> Result<(String, Option<String>), String> {
+    let resolved_role = if let Some(ref req_role) = ai_role {
+        let norm = req_role.trim().to_ascii_lowercase();
+        if !is_pro && matches!(norm.as_str(), "dev" | "writer" | "tutor" | "coach") {
+            return Err("E10:PRO_REQUIRED".into());
+        }
+        if matches!(
+            norm.as_str(),
+            "general" | "dev" | "writer" | "tutor" | "coach"
+        ) {
+            norm
+        } else {
+            "general".into()
+        }
+    } else if is_pro {
+        ai_settings.ai_role.clone()
+    } else {
+        "general".into()
+    };
+    let custom_skill_prompt = custom_prompt
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    if custom_skill_prompt.is_some() && !is_pro {
+        return Err("E10:PRO_REQUIRED".into());
+    }
+    Ok((resolved_role, custom_skill_prompt))
 }
 
 /// Free 사용자는 이력을 무시하고, Pro/Trial 사용자는 최근 6턴(12메시지)으로 클램핑한다.
@@ -376,6 +410,16 @@ pub fn get_note_preview_data(
     limit: Option<usize>,
     profile: Option<String>,
 ) -> Result<NotePreviewData, String> {
+    // N2: 오류 상세를 현재 UI 언어로 현지화
+    let result = get_note_preview_data_impl(app.clone(), limit, profile);
+    localize_result(&app, result)
+}
+
+fn get_note_preview_data_impl(
+    app: AppHandle,
+    limit: Option<usize>,
+    profile: Option<String>,
+) -> Result<NotePreviewData, String> {
     let configured_path = app.state::<SettingsState>().ai_settings().note_file_path;
     let target_path =
         resolve_note_file_path_with_profile(&app, None, &configured_path, profile.as_deref())?;
@@ -407,6 +451,16 @@ pub fn get_note_preview_data(
 /// 노트 파일 또는 노트 파일이 있는 폴더를 OS 기본 앱으로 연다.
 #[tauri::command]
 pub fn open_note_location(
+    app: AppHandle,
+    open_folder: bool,
+    profile: Option<String>,
+) -> Result<(), String> {
+    // N2: 오류 상세를 현재 UI 언어로 현지화
+    let result = open_note_location_impl(app.clone(), open_folder, profile);
+    localize_result(&app, result)
+}
+
+fn open_note_location_impl(
     app: AppHandle,
     open_folder: bool,
     profile: Option<String>,
@@ -568,48 +622,116 @@ pub(crate) fn search_relevant_notes_from_path(
         .collect())
 }
 
-/// 노트나 데일리 AX 브리핑을 설정된 외부 웹훅(Slack / Discord 등)으로 전송한다.
-#[tauri::command]
-pub async fn send_note_to_webhook(
-    app: AppHandle,
-    title: Option<String>,
-    content: String,
-) -> Result<(), String> {
-    let webhook_url = app
-        .state::<SettingsState>()
-        .ai_settings()
-        .webhook_url
-        .trim()
-        .to_string();
-    if webhook_url.is_empty() {
-        return Err("설정(AI 탭)에 웹훅 URL이 등록되어 있지 않습니다.".into());
-    }
-    if !webhook_url.starts_with("https://") && !webhook_url.starts_with("http://") {
-        return Err("웹훅 URL은 http:// 또는 https://로 시작해야 합니다.".into());
-    }
-    let trimmed = content.trim();
-    if trimmed.is_empty() {
-        return Err("전송할 내용이 비어 있습니다.".into());
-    }
-
-    let full_text = match title.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        Some(t) => format!("**{t}**\n\n{trimmed}"),
-        None => trimmed.to_string(),
-    };
+/// 웹훅 페이로드를 만든다. (Discord는 `content` 1,950자 제한, 그 외 Slack 호환 `text`)
+pub(crate) fn build_webhook_payload(webhook_url: &str, full_text: &str) -> String {
     let lower_url = webhook_url.to_ascii_lowercase();
-    let payload = if lower_url.contains("discord.com/api/webhooks")
+    if lower_url.contains("discord.com/api/webhooks")
         || lower_url.contains("discordapp.com/api/webhooks")
     {
         let discord_text: String = full_text.chars().take(1950).collect();
         json!({ "content": discord_text }).to_string()
     } else {
         json!({ "text": full_text }).to_string()
-    };
+    }
+}
 
-    tauri::async_runtime::spawn_blocking(move || http_post_json(&webhook_url, &[], &payload, 15_000))
-        .await
-        .map_err(|e| format!("웹훅 전송 태스크 실패: {e}"))??;
-    Ok(())
+/// V33 검증 후 웹훅으로 POST한다. (실패 시 E22)
+async fn post_webhook(webhook_url: String, full_text: String) -> Result<(), String> {
+    if webhook_url.trim().is_empty() {
+        return Err("E22:WEBHOOK_URL_MISSING".into());
+    }
+    settings::validate_webhook_url(&webhook_url)?;
+    let payload = build_webhook_payload(&webhook_url, &full_text);
+    tauri::async_runtime::spawn_blocking(move || {
+        http_post_json(webhook_url.trim(), &[], &payload, 15_000)
+    })
+    .await
+    .map_err(|e| format!("E22:WEBHOOK_TASK_FAILED:{e}"))?
+    .map(|_| ())
+    .map_err(|e| format!("E22:WEBHOOK_REQUEST_FAILED:{e}"))
+}
+
+/// 노트나 데일리 AX 브리핑을 설정된 외부 웹훅(Slack / Discord 등)으로 전송한다. (Pro 전용, V33)
+#[tauri::command]
+pub async fn send_note_to_webhook(
+    app: AppHandle,
+    entitlement: State<'_, EntitlementState>,
+    title: Option<String>,
+    content: String,
+) -> Result<(), String> {
+    // N2: 오류 상세를 현재 UI 언어로 현지화
+    let result = send_note_to_webhook_impl(app.clone(), entitlement, title, content).await;
+    localize_result(&app, result)
+}
+
+async fn send_note_to_webhook_impl(
+    app: AppHandle,
+    entitlement: State<'_, EntitlementState>,
+    title: Option<String>,
+    content: String,
+) -> Result<(), String> {
+    if !entitlement.is_pro() {
+        return Err("E10:PRO_REQUIRED".into());
+    }
+    let webhook_url = app
+        .state::<SettingsState>()
+        .ai_settings()
+        .webhook_url
+        .trim()
+        .to_string();
+    let trimmed = content.trim();
+    if trimmed.is_empty() {
+        return Err("전송할 내용이 비어 있습니다.".into());
+    }
+    let full_text = match title.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(t) => format!("**{t}**\n\n{trimmed}"),
+        None => trimmed.to_string(),
+    };
+    post_webhook(webhook_url, full_text).await
+}
+
+/// 웹훅 URL로 테스트 메시지 1건을 전송한다. (인자가 비어 있으면 저장된 URL 사용, V33)
+#[tauri::command]
+pub async fn test_webhook(
+    app: AppHandle,
+    entitlement: State<'_, EntitlementState>,
+    webhook_url: Option<String>,
+) -> Result<(), String> {
+    // N2: 오류 상세를 현재 UI 언어로 현지화
+    let result = test_webhook_impl(app.clone(), entitlement, webhook_url).await;
+    localize_result(&app, result)
+}
+
+async fn test_webhook_impl(
+    app: AppHandle,
+    entitlement: State<'_, EntitlementState>,
+    webhook_url: Option<String>,
+) -> Result<(), String> {
+    let url = webhook_url
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| {
+            app.state::<SettingsState>()
+                .ai_settings()
+                .webhook_url
+                .trim()
+                .to_string()
+        });
+    // V33: URL 형식(E22)을 먼저 알려주고, 실제 전송은 Pro 전용(E10 — send_note_to_webhook과 일치)
+    if url.trim().is_empty() {
+        return Err("E22:WEBHOOK_URL_MISSING".into());
+    }
+    settings::validate_webhook_url(&url)?;
+    if !entitlement.is_pro() {
+        return Err("E10:PRO_REQUIRED".into());
+    }
+    let lang = app.state::<SettingsState>().language_info().resolved;
+    let text = if lang == "ko" {
+        "✅ Wobble 웹훅 연결 테스트 메시지입니다."
+    } else {
+        "✅ Wobble webhook connection test."
+    };
+    post_webhook(url, text.to_string()).await
 }
 
 /// `## YYYY-MM-DD HH:MM:SS` 패턴의 노트 엔트리 헤더인지 확인한다.
@@ -653,6 +775,18 @@ fn finalize_note_item(heading: &str, lines: &[&str]) -> Option<RecentNoteItem> {
 /// 정리된 AI 응답을 Markdown 노트 파일 끝에 OS 로컬 시각 타임스탬프와 함께 이어쓴다.
 #[tauri::command]
 pub fn append_note_to_file(
+    app: AppHandle,
+    path: Option<String>,
+    title: Option<String>,
+    content: String,
+    profile: Option<String>,
+) -> Result<String, String> {
+    // N2: 오류 상세를 현재 UI 언어로 현지화
+    let result = append_note_to_file_impl(app.clone(), path, title, content, profile);
+    localize_result(&app, result)
+}
+
+fn append_note_to_file_impl(
     app: AppHandle,
     path: Option<String>,
     title: Option<String>,
@@ -829,59 +963,159 @@ pub(crate) fn format_utc_timestamp(now: SystemTime) -> String {
     format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02} UTC")
 }
 
-/// AI 연결 테스트 커맨드 (설정 창 테스트 버튼용)
+/// 연결 테스트 원인별 진단 결과 (F38)
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct AiConnectionDiagnosis {
+    /// "ok" | "ollama_unreachable" | "ollama_model_missing" | "auth_failed" | "proxy_or_tls" | "rate_limit" | "unknown"
+    pub kind: String,
+    pub ok: bool,
+    pub provider: String,
+    pub model: String,
+    /// 성공 시 응답 요약 또는 실패 시 상세 에러 메시지
+    pub detail: String,
+    /// i18n 힌트 키 (예: "diag_hint_ollama_unreachable")
+    pub hint_key: String,
+    /// 지연 시간(ms)
+    pub latency_ms: u64,
+}
+
+/// UI 입력(선택)과 저장된 설정을 병합해 임시 AiSettings를 만든다. (디스크 저장 없음)
+fn settings_for_probe(state: &SettingsState, ai: Option<AiSettingsUpdateInput>) -> AiSettings {
+    let previous = state.ai_settings();
+    match ai {
+        Some(input) => settings::merge_ai_update(&previous, input).normalized(),
+        None => previous,
+    }
+}
+
+/// AI 연결 테스트 커맨드 (설정 창 테스트 버튼용, 실패 원인은 5종 진단으로 구조화해 Ok로 반환)
 #[tauri::command]
 pub async fn test_ai_connection(
     state: State<'_, SettingsState>,
-    ai: Option<AiSettings>,
-) -> Result<String, String> {
-    let settings = ai.unwrap_or_else(|| state.ai_settings()).normalized();
-    if settings.provider != "ollama" && settings.api_key.trim().is_empty() {
-        return Err("E14:API_KEY_MISSING".into());
-    }
+    ai: Option<AiSettingsUpdateInput>,
+) -> Result<AiConnectionDiagnosis, String> {
+    let settings = settings_for_probe(&state, ai);
+    let target = ProviderTarget::from_settings(&settings);
+    target.ensure_ready()?;
 
-    let (text, model) = tauri::async_runtime::spawn_blocking(move || {
+    let provider = target.provider.clone();
+    let model = target.model.clone();
+    let started = Instant::now();
+    let result = tauri::async_runtime::spawn_blocking(move || {
         send_ai_request(
-            &settings,
+            &target,
             "You are a concise assistant.",
             &[],
             "Reply with OK only.",
-            None,
+            &[],
         )
     })
     .await
-    .map_err(|e| format!("E16:{e}"))?
     .map_err(|e| format!("E16:{e}"))?;
+    let latency_ms = started.elapsed().as_millis() as u64;
 
-    Ok(format!("{model}: {}", text.trim()))
+    Ok(match result {
+        Ok((text, used_model)) => AiConnectionDiagnosis {
+            kind: "ok".into(),
+            ok: true,
+            provider,
+            model: used_model,
+            detail: truncate_err(&text),
+            hint_key: "diag_hint_ok".into(),
+            latency_ms,
+        },
+        Err(e) => {
+            let kind = classify_ai_error(&provider, &e);
+            // N2: 진단 상세도 현재 UI 언어로 현지화 (분류는 원문 기준)
+            let lang = state.language_info().resolved;
+            AiConnectionDiagnosis {
+                kind: kind.to_string(),
+                ok: false,
+                provider,
+                model,
+                detail: localize_error_detail(&lang, &e),
+                hint_key: format!("diag_hint_{kind}"),
+                latency_ms,
+            }
+        }
+    })
 }
 
 /// 프로바이더에서 사용 가능한 모델 목록을 조회한다.
 #[tauri::command]
 pub async fn list_ai_models(
+    app: AppHandle,
     state: State<'_, SettingsState>,
-    ai: Option<AiSettings>,
+    ai: Option<AiSettingsUpdateInput>,
 ) -> Result<Vec<AiModelOption>, String> {
-    let settings = ai.unwrap_or_else(|| state.ai_settings()).normalized();
-    if settings.provider != "ollama" && settings.api_key.trim().is_empty() {
-        return Err("E14:API_KEY_MISSING".into());
-    }
+    // N2: 오류 상세를 현재 UI 언어로 현지화
+    let result = list_ai_models_impl(state, ai).await;
+    localize_result(&app, result)
+}
 
-    tauri::async_runtime::spawn_blocking(move || fetch_models_for_provider(&settings))
+async fn list_ai_models_impl(
+    state: State<'_, SettingsState>,
+    ai: Option<AiSettingsUpdateInput>,
+) -> Result<Vec<AiModelOption>, String> {
+    let settings = settings_for_probe(&state, ai);
+    let target = ProviderTarget::from_settings(&settings);
+    target.ensure_ready()?;
+
+    tauri::async_runtime::spawn_blocking(move || fetch_models_for_provider(&target))
         .await
         .map_err(|e| format!("E16:{e}"))?
-        .map_err(|e| format!("E16:{e}"))
+        .map_err(|e| {
+            if e.starts_with("E1") || e.starts_with("E2") {
+                e
+            } else {
+                format!("E16:{e}")
+            }
+        })
 }
 
 /// 프로바이더별 모델 목록 API를 호출하고 채팅/비전 용도 모델만 추린다.
-fn fetch_models_for_provider(settings: &AiSettings) -> Result<Vec<AiModelOption>, String> {
-    match settings.provider.as_str() {
-        "gemini" => fetch_gemini_models(&settings.api_key),
-        "openai" => fetch_openai_models(&settings.api_key),
-        "claude" => fetch_claude_models(&settings.api_key),
-        "ollama" => fetch_ollama_models(&settings.base_url),
+fn fetch_models_for_provider(target: &ProviderTarget) -> Result<Vec<AiModelOption>, String> {
+    match target.provider.as_str() {
+        "gemini" => fetch_gemini_models(&target.api_key),
+        "openai" => fetch_openai_models(&target.api_key),
+        "claude" => fetch_claude_models(&target.api_key),
+        "ollama" => fetch_ollama_models(&target.base_url),
+        "openai_compat" => fetch_openai_compat_models(&target.base_url, &target.api_key),
         other => Err(format!("지원하지 않는 AI 프로바이더입니다: {other}")),
     }
+}
+
+/// OpenAI 호환 서버의 `{base_url}/models` 목록을 조회한다. (키가 있을 때만 Bearer 헤더 첨부)
+fn fetch_openai_compat_models(base_url: &str, api_key: &str) -> Result<Vec<AiModelOption>, String> {
+    let base = base_url.trim().trim_end_matches('/');
+    let url = format!("{base}/models");
+    let auth = format!("Authorization: Bearer {}", api_key.trim());
+    let headers: Vec<&str> = if api_key.trim().is_empty() {
+        Vec::new()
+    } else {
+        vec![auth.as_str()]
+    };
+    let resp = http_get_json(&url, &headers, 30_000)?;
+    let parsed: Value = serde_json::from_str(&resp).map_err(|e| format!("JSON 파싱 실패: {e}"))?;
+    let mut models: Vec<AiModelOption> = parsed["data"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| {
+                    let id = item["id"].as_str()?.trim();
+                    if id.is_empty() {
+                        return None;
+                    }
+                    Some(AiModelOption {
+                        id: id.to_string(),
+                        label: id.to_string(),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    models.sort_by(|a, b| a.id.cmp(&b.id));
+    Ok(models)
 }
 
 fn fetch_gemini_models(api_key: &str) -> Result<Vec<AiModelOption>, String> {
@@ -1037,125 +1271,265 @@ fn fetch_ollama_models(base_url: &str) -> Result<Vec<AiModelOption>, String> {
     Ok(models)
 }
 
-/// 프로바이더별 JSON 요청을 조립하고 WinHTTP로 전송한다.
-fn send_ai_request(
-    settings: &AiSettings,
+/// 요청 대상 프로바이더 해석 결과 (활성 슬롯의 키·모델·엔드포인트)
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ProviderTarget {
+    pub provider: String,
+    pub api_key: String,
+    /// 빈 값이면 프로바이더 기본 모델로 치환된 최종 모델명
+    pub model: String,
+    pub base_url: String,
+}
+
+impl ProviderTarget {
+    /// AiSettings의 활성 프로바이더 슬롯에서 요청 대상을 만든다.
+    pub(crate) fn from_settings(settings: &AiSettings) -> Self {
+        let cfg = settings.active_config();
+        let provider = settings.provider.clone();
+        let model = if cfg.model.trim().is_empty() {
+            default_model_for(&provider).to_string()
+        } else {
+            cfg.model.trim().to_string()
+        };
+        let base_url = if provider == "ollama" && cfg.base_url.trim().is_empty() {
+            settings::DEFAULT_OLLAMA_BASE_URL.to_string()
+        } else {
+            cfg.base_url.trim().trim_end_matches('/').to_string()
+        };
+        Self {
+            provider,
+            api_key: cfg.api_key.trim().to_string(),
+            model,
+            base_url,
+        }
+    }
+
+    /// 요청 전 키·엔드포인트를 검증한다. (클라우드 3종 키 필수 E14, openai_compat URL E21)
+    pub(crate) fn ensure_ready(&self) -> Result<(), String> {
+        match self.provider.as_str() {
+            "gemini" | "openai" | "claude" => {
+                if self.api_key.is_empty() {
+                    return Err("E14:API_KEY_MISSING".into());
+                }
+            }
+            "openai_compat" => settings::validate_compat_base_url(&self.base_url)?,
+            "ollama" => {
+                parse_http_url(&self.base_url)
+                    .map_err(|_| "E21:INVALID_ENDPOINT_URL".to_string())?;
+            }
+            _ => return Err("E21:INVALID_ENDPOINT_URL".into()),
+        }
+        Ok(())
+    }
+
+    /// 원격 클라우드 전송 여부 (로컬 Ollama·localhost 호환 서버는 false)
+    #[allow(dead_code)]
+    pub(crate) fn is_remote(&self) -> bool {
+        match self.provider.as_str() {
+            "ollama" => false,
+            "openai_compat" => parse_http_url(&self.base_url)
+                .map(|(_, host, _, _)| {
+                    let h = host.to_ascii_lowercase();
+                    h != "localhost" && h != "127.0.0.1"
+                })
+                .unwrap_or(true),
+            _ => true,
+        }
+    }
+}
+
+/// 프로바이더별 HTTP 요청(URL·헤더·JSON 본문)을 조립한다. (`stream`이면 SSE/NDJSON 스트리밍 요청)
+pub(crate) fn build_provider_request(
+    target: &ProviderTarget,
     system_prompt: &str,
     history: &[ChatTurn],
     user_prompt: &str,
-    image_base64_png: Option<&str>,
-) -> Result<(String, String), String> {
-    let model = if settings.model.trim().is_empty() {
-        default_model_for(&settings.provider).to_string()
-    } else {
-        settings.model.trim().to_string()
-    };
-
-    match settings.provider.as_str() {
-        "gemini" => call_gemini(
-            &settings.api_key,
-            &model,
-            system_prompt,
-            history,
-            user_prompt,
-            image_base64_png,
-        )
-        .map(|t| (t, model)),
-        "openai" => call_openai(
-            &settings.api_key,
-            &model,
-            system_prompt,
-            history,
-            user_prompt,
-            image_base64_png,
-        )
-        .map(|t| (t, model)),
-        "claude" => call_claude(
-            &settings.api_key,
-            &model,
-            system_prompt,
-            history,
-            user_prompt,
-            image_base64_png,
-        )
-        .map(|t| (t, model)),
-        "ollama" => call_ollama(
-            &settings.base_url,
-            &model,
-            system_prompt,
-            history,
-            user_prompt,
-            image_base64_png,
-        )
-        .map(|t| (t, model)),
+    images: &[String],
+    stream: bool,
+) -> Result<(String, Vec<String>, String), String> {
+    let model = target.model.as_str();
+    match target.provider.as_str() {
+        "gemini" => {
+            let url = if stream {
+                format!(
+                    "https://generativelanguage.googleapis.com/v1beta/models/{model}:streamGenerateContent?alt=sse&key={}",
+                    target.api_key
+                )
+            } else {
+                format!(
+                    "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={}",
+                    target.api_key
+                )
+            };
+            let mut contents: Vec<Value> = history
+                .iter()
+                .map(|turn| {
+                    let role = if turn.role == "assistant" { "model" } else { "user" };
+                    json!({ "role": role, "parts": [{ "text": turn.content }] })
+                })
+                .collect();
+            let mut parts = vec![json!({ "text": user_prompt })];
+            for b64 in images {
+                let (mime, raw) = image_mime_for_base64(b64);
+                parts.push(json!({ "inlineData": { "mimeType": mime, "data": raw } }));
+            }
+            contents.push(json!({ "role": "user", "parts": parts }));
+            let body = json!({
+                "systemInstruction": { "parts": [{ "text": system_prompt }] },
+                "contents": contents
+            });
+            Ok((url, Vec::new(), body.to_string()))
+        }
+        "openai" | "openai_compat" => {
+            let url = if target.provider == "openai" {
+                "https://api.openai.com/v1/chat/completions".to_string()
+            } else {
+                format!("{}/chat/completions", target.base_url.trim_end_matches('/'))
+            };
+            let mut messages = vec![json!({ "role": "system", "content": system_prompt })];
+            for turn in history {
+                messages.push(json!({ "role": turn.role, "content": turn.content }));
+            }
+            let user_content = if images.is_empty() {
+                json!(user_prompt)
+            } else {
+                let mut arr = vec![json!({ "type": "text", "text": user_prompt })];
+                for b64 in images {
+                    let (mime, raw) = image_mime_for_base64(b64);
+                    arr.push(json!({
+                        "type": "image_url",
+                        "image_url": { "url": format!("data:{mime};base64,{raw}") }
+                    }));
+                }
+                Value::Array(arr)
+            };
+            messages.push(json!({ "role": "user", "content": user_content }));
+            let mut body = json!({ "model": model, "messages": messages });
+            if stream {
+                body["stream"] = json!(true);
+            }
+            // openai_compat은 키가 있을 때만 인증 헤더 첨부 (LM Studio 등 무인증 로컬 서버 지원)
+            let headers = if target.api_key.is_empty() {
+                Vec::new()
+            } else {
+                vec![format!("Authorization: Bearer {}", target.api_key)]
+            };
+            Ok((url, headers, body.to_string()))
+        }
+        "claude" => {
+            let mut messages: Vec<Value> = history
+                .iter()
+                .map(|turn| json!({ "role": turn.role, "content": turn.content }))
+                .collect();
+            let mut content = Vec::new();
+            for b64 in images {
+                let (mime, raw) = image_mime_for_base64(b64);
+                content.push(json!({
+                    "type": "image",
+                    "source": { "type": "base64", "media_type": mime, "data": raw }
+                }));
+            }
+            content.push(json!({ "type": "text", "text": user_prompt }));
+            messages.push(json!({ "role": "user", "content": content }));
+            let mut body = json!({
+                "model": model,
+                "max_tokens": 4096,
+                "system": system_prompt,
+                "messages": messages
+            });
+            if stream {
+                body["stream"] = json!(true);
+            }
+            let headers = vec![
+                format!("x-api-key: {}", target.api_key),
+                "anthropic-version: 2023-06-01".to_string(),
+            ];
+            Ok((
+                "https://api.anthropic.com/v1/messages".to_string(),
+                headers,
+                body.to_string(),
+            ))
+        }
+        "ollama" => {
+            let url = format!("{}/api/chat", target.base_url.trim_end_matches('/'));
+            let mut messages = vec![json!({ "role": "system", "content": system_prompt })];
+            for turn in history {
+                messages.push(json!({ "role": turn.role, "content": turn.content }));
+            }
+            let mut user_msg = json!({ "role": "user", "content": user_prompt });
+            if !images.is_empty() {
+                let raws: Vec<&str> = images.iter().map(|b| image_mime_for_base64(b).1).collect();
+                user_msg["images"] = json!(raws);
+            }
+            messages.push(user_msg);
+            let body = json!({ "model": model, "stream": stream, "messages": messages });
+            Ok((url, Vec::new(), body.to_string()))
+        }
         other => Err(format!("지원하지 않는 AI 프로바이더입니다: {other}")),
     }
 }
 
-/// Base64 이미지 문자열의 앞부분(또는 data URL 접두사)을 판별해 MIME 타입과 순수 Base64 데이터를 반환한다.
-fn image_mime_for_base64(b64: &str) -> (&'static str, &str) {
+/// 프로바이더별 JSON 요청을 조립하고 WinHTTP로 동기 전송한다. (연결 테스트·포모도로 코칭 하위 호환)
+fn send_ai_request(
+    target: &ProviderTarget,
+    system_prompt: &str,
+    history: &[ChatTurn],
+    user_prompt: &str,
+    images: &[String],
+) -> Result<(String, String), String> {
+    let (url, headers, body) =
+        build_provider_request(target, system_prompt, history, user_prompt, images, false)?;
+    let header_refs: Vec<&str> = headers.iter().map(String::as_str).collect();
+    let timeout_ms = if images.is_empty() { 60_000 } else { 90_000 };
+    let resp = http_post_json(&url, &header_refs, &body, timeout_ms)?;
+    let text = parse_nonstream_response(&target.provider, &resp)?;
+    Ok((text, target.model.clone()))
+}
+
+/// 비스트리밍 응답 본문에서 텍스트를 추출한다.
+fn parse_nonstream_response(provider: &str, resp: &str) -> Result<String, String> {
+    if provider == "gemini" {
+        return parse_gemini_response(resp);
+    }
+    let parsed: Value = serde_json::from_str(resp).map_err(|e| format!("JSON 파싱 실패: {e}"))?;
+    let text = match provider {
+        "openai" | "openai_compat" => parsed["choices"][0]["message"]["content"]
+            .as_str()
+            .map(str::to_string),
+        "claude" => parsed["content"].as_array().map(|blocks| {
+            blocks
+                .iter()
+                .filter_map(|b| b["text"].as_str())
+                .collect::<Vec<_>>()
+                .join("")
+        }),
+        "ollama" => parsed["message"]["content"].as_str().map(str::to_string),
+        _ => None,
+    };
+    text.map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| format!("{provider} 응답 본문이 비어 있습니다."))
+}
+
+/// Base64 이미지 문자열(또는 data URL)의 MIME 타입과 순수 Base64 데이터를 반환한다.
+fn image_mime_for_base64(b64: &str) -> (&str, &str) {
     let trimmed = b64.trim();
-    if let Some(stripped) = trimmed.strip_prefix("data:image/jpeg;base64,") {
-        ("image/jpeg", stripped)
-    } else if let Some(stripped) = trimmed.strip_prefix("data:image/jpg;base64,") {
-        ("image/jpeg", stripped)
-    } else if let Some(stripped) = trimmed.strip_prefix("data:image/png;base64,") {
-        ("image/png", stripped)
-    } else if trimmed.starts_with("/9j/") {
+    if let Some(rest) = trimmed.strip_prefix("data:") {
+        if let Some((mime, data)) = rest.split_once(";base64,") {
+            let mime = match mime.trim().to_ascii_lowercase().as_str() {
+                "image/jpeg" | "image/jpg" => "image/jpeg",
+                "image/webp" => "image/webp",
+                "image/gif" => "image/gif",
+                _ => "image/png",
+            };
+            return (mime, data);
+        }
+    }
+    if trimmed.starts_with("/9j/") {
         ("image/jpeg", trimmed)
     } else {
         ("image/png", trimmed)
     }
-}
-
-fn call_gemini(
-    api_key: &str,
-    model: &str,
-    system_prompt: &str,
-    history: &[ChatTurn],
-    user_prompt: &str,
-    image_b64: Option<&str>,
-) -> Result<String, String> {
-    let url = format!(
-        "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
-    );
-    let mut contents: Vec<Value> = history
-        .iter()
-        .map(|turn| {
-            let role = if turn.role == "assistant" {
-                "model"
-            } else {
-                "user"
-            };
-            json!({
-                "role": role,
-                "parts": [{ "text": turn.content }]
-            })
-        })
-        .collect();
-    let mut parts = vec![json!({ "text": user_prompt })];
-    if let Some(b64) = image_b64 {
-        let (mime, raw) = image_mime_for_base64(b64);
-        parts.push(json!({
-            "inlineData": {
-                "mimeType": mime,
-                "data": raw
-            }
-        }));
-    }
-    contents.push(json!({
-        "role": "user",
-        "parts": parts
-    }));
-    let body = json!({
-        "systemInstruction": {
-            "parts": [{ "text": system_prompt }]
-        },
-        "contents": contents
-    });
-    let timeout_ms = if image_b64.is_some() { 90_000 } else { 60_000 };
-    let resp = http_post_json(&url, &[], &body.to_string(), timeout_ms)?;
-    parse_gemini_response(&resp)
 }
 
 /// Gemini 응답 JSON을 파싱하고, `promptFeedback.blockReason` 및 `candidates[0].finishReason` 차단/비정상 종료를 `E18:`로 상세 보고한다.
@@ -1208,141 +1582,6 @@ pub(crate) fn parse_gemini_response(resp: &str) -> Result<String, String> {
             }
             _ => "E18:Gemini 응답 본문이 비어 있습니다.".to_string(),
         })?;
-    Ok(text)
-}
-
-fn call_openai(
-    api_key: &str,
-    model: &str,
-    system_prompt: &str,
-    history: &[ChatTurn],
-    user_prompt: &str,
-    image_b64: Option<&str>,
-) -> Result<String, String> {
-    let url = "https://api.openai.com/v1/chat/completions";
-    let mut messages = vec![json!({ "role": "system", "content": system_prompt })];
-    for turn in history {
-        messages.push(json!({ "role": turn.role, "content": turn.content }));
-    }
-    let user_content = if let Some(b64) = image_b64 {
-        let (mime, raw) = image_mime_for_base64(b64);
-        json!([
-            { "type": "text", "text": user_prompt },
-            { "type": "image_url", "image_url": { "url": format!("data:{mime};base64,{raw}") } }
-        ])
-    } else {
-        json!(user_prompt)
-    };
-    messages.push(json!({ "role": "user", "content": user_content }));
-
-    let body = json!({
-        "model": model,
-        "messages": messages
-    });
-    let auth = format!("Authorization: Bearer {api_key}");
-    let timeout_ms = if image_b64.is_some() { 90_000 } else { 60_000 };
-    let resp = http_post_json(url, &[&auth], &body.to_string(), timeout_ms)?;
-    let parsed: Value = serde_json::from_str(&resp).map_err(|e| format!("JSON 파싱 실패: {e}"))?;
-    let text = parsed["choices"][0]["message"]["content"]
-        .as_str()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| "OpenAI 응답 본문이 비어 있습니다.".to_string())?;
-    Ok(text)
-}
-
-fn call_claude(
-    api_key: &str,
-    model: &str,
-    system_prompt: &str,
-    history: &[ChatTurn],
-    user_prompt: &str,
-    image_b64: Option<&str>,
-) -> Result<String, String> {
-    let url = "https://api.anthropic.com/v1/messages";
-    let mut messages: Vec<Value> = history
-        .iter()
-        .map(|turn| json!({ "role": turn.role, "content": turn.content }))
-        .collect();
-
-    let mut content = Vec::new();
-    if let Some(b64) = image_b64 {
-        let (mime, raw) = image_mime_for_base64(b64);
-        content.push(json!({
-            "type": "image",
-            "source": {
-                "type": "base64",
-                "media_type": mime,
-                "data": raw
-            }
-        }));
-    }
-    content.push(json!({ "type": "text", "text": user_prompt }));
-    messages.push(json!({ "role": "user", "content": content }));
-
-    let body = json!({
-        "model": model,
-        "max_tokens": 4096,
-        "system": system_prompt,
-        "messages": messages
-    });
-    let key_header = format!("x-api-key: {api_key}");
-    let timeout_ms = if image_b64.is_some() { 90_000 } else { 60_000 };
-    let resp = http_post_json(
-        url,
-        &[&key_header, "anthropic-version: 2023-06-01"],
-        &body.to_string(),
-        timeout_ms,
-    )?;
-    let parsed: Value = serde_json::from_str(&resp).map_err(|e| format!("JSON 파싱 실패: {e}"))?;
-    let text = parsed["content"][0]["text"]
-        .as_str()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| "Claude 응답 본문이 비어 있습니다.".to_string())?;
-    Ok(text)
-}
-
-fn call_ollama(
-    base_url: &str,
-    model: &str,
-    system_prompt: &str,
-    history: &[ChatTurn],
-    user_prompt: &str,
-    image_b64: Option<&str>,
-) -> Result<String, String> {
-    let base = base_url.trim().trim_end_matches('/');
-    let url = format!("{base}/api/chat");
-    let mut messages = vec![json!({ "role": "system", "content": system_prompt })];
-    for turn in history {
-        messages.push(json!({ "role": turn.role, "content": turn.content }));
-    }
-    let user_msg = if let Some(b64) = image_b64 {
-        let (_mime, raw) = image_mime_for_base64(b64);
-        json!({
-            "role": "user",
-            "content": user_prompt,
-            "images": [raw]
-        })
-    } else {
-        json!({
-            "role": "user",
-            "content": user_prompt
-        })
-    };
-    messages.push(user_msg);
-    let body = json!({
-        "model": model,
-        "stream": false,
-        "messages": messages
-    });
-    let resp = http_post_json(&url, &[], &body.to_string(), 90_000)?;
-    let parsed: Value = serde_json::from_str(&resp).map_err(|e| format!("JSON 파싱 실패: {e}"))?;
-    let text = parsed["message"]["content"]
-        .as_str()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| "Ollama 응답 본문이 비어 있습니다.".to_string())?;
     Ok(text)
 }
 
@@ -1565,7 +1804,7 @@ fn http_request_json(
 
     let (is_https, host, port, path) = parse_http_url(url)?;
 
-    let agent_w = to_wide_nul("Wobble/0.3");
+    let agent_w = to_wide_nul("Wobble/0.5");
     let mut session = unsafe {
         WinHttpOpen(
             agent_w.as_ptr(),
@@ -1731,6 +1970,1598 @@ fn truncate_err(s: &str) -> String {
         let short: String = trimmed.chars().take(240).collect();
         format!("{short}…")
     }
+}
+
+// ===================================================================
+// v0.5 F37: 실시간 스트리밍 · 즉시 취소 · 타임아웃
+// ===================================================================
+
+/// 첫 토큰 대기 제한 (V34)
+const STREAM_FIRST_TOKEN_TIMEOUT: Duration = Duration::from_secs(30);
+/// 전체 스트림 제한 (V34)
+const STREAM_TOTAL_TIMEOUT: Duration = Duration::from_secs(120);
+/// 말풍선 창 라벨 (스트림 이벤트 수신 대상)
+const BUBBLE_WINDOW_LABEL: &str = "pet-bubble";
+
+/// 진행 중인 스트림 1건의 취소 핸들
+struct ActiveStreamHandle {
+    request_id: String,
+    cancelled: Arc<AtomicBool>,
+    req_handle: Arc<AtomicUsize>,
+}
+
+/// 동시 1스트림 제한용 활성 스트림 슬롯
+static ACTIVE_STREAM: Mutex<Option<ActiveStreamHandle>> = Mutex::new(None);
+/// 워커 직렬화 잠금 (이전 스트림 워커가 완전히 정리된 뒤 다음 네트워크 요청 시작)
+static STREAM_SERIAL: Mutex<()> = Mutex::new(());
+
+/// WinHTTP 요청 핸들을 원자적으로 1회만 닫는다. (워커 RAII 가드·취소·타임아웃 감시 공통 — double-close 방지)
+fn close_request_handle(req_handle: &AtomicUsize) {
+    let raw = req_handle.swap(0, Ordering::SeqCst);
+    if raw != 0 {
+        #[cfg(target_os = "windows")]
+        unsafe {
+            windows_sys::Win32::Networking::WinHttp::WinHttpCloseHandle(
+                raw as *mut core::ffi::c_void,
+            );
+        }
+    }
+}
+
+/// 스트림 제어 플래그 묶음 (워커 ↔ 취소 커맨드 ↔ 타임아웃 감시 스레드 공유)
+#[derive(Clone)]
+struct StreamControl {
+    cancelled: Arc<AtomicBool>,
+    timed_out: Arc<AtomicBool>,
+    first_token: Arc<AtomicBool>,
+    finished: Arc<AtomicBool>,
+    req_handle: Arc<AtomicUsize>,
+}
+
+/// 스트림 한 줄에서 해석된 이벤트
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum StreamEvent {
+    Delta(String),
+    Done,
+    Error { code: String, message: String },
+}
+
+/// 바이트 청크를 `\n` 단위 완성 줄로만 디코딩한다. (한글 UTF-8 경계 분할로 인한 깨짐 방지)
+#[derive(Default)]
+pub(crate) struct LineDecoder {
+    buf: Vec<u8>,
+}
+
+impl LineDecoder {
+    /// 청크를 누적하고 완성된 줄(개행·CR 제외)을 반환한다.
+    pub(crate) fn push(&mut self, bytes: &[u8]) -> Vec<String> {
+        self.buf.extend_from_slice(bytes);
+        let mut lines = Vec::new();
+        while let Some(pos) = self.buf.iter().position(|b| *b == b'\n') {
+            let line: Vec<u8> = self.buf.drain(..=pos).collect();
+            let text = String::from_utf8_lossy(&line[..line.len() - 1]);
+            lines.push(text.trim_end_matches('\r').to_string());
+        }
+        lines
+    }
+
+    /// 스트림 종료 시 개행 없이 남은 마지막 줄을 반환한다.
+    pub(crate) fn finish(&mut self) -> Option<String> {
+        if self.buf.is_empty() {
+            return None;
+        }
+        let rest = std::mem::take(&mut self.buf);
+        let text = String::from_utf8_lossy(&rest).trim_end_matches('\r').to_string();
+        if text.trim().is_empty() { None } else { Some(text) }
+    }
+}
+
+/// JSON 오류 객체에서 사람이 읽을 메시지를 뽑는다.
+fn json_error_message(v: &Value) -> String {
+    let err = &v["error"];
+    if let Some(s) = err.as_str() {
+        return s.to_string();
+    }
+    let msg = err["message"].as_str().unwrap_or("");
+    let status = err["status"]
+        .as_str()
+        .or_else(|| err["type"].as_str())
+        .or_else(|| err["code"].as_str())
+        .unwrap_or("");
+    match (status.is_empty(), msg.is_empty()) {
+        (false, false) => format!("{status}: {msg}"),
+        (true, false) => msg.to_string(),
+        (false, true) => status.to_string(),
+        _ => err.to_string(),
+    }
+}
+
+/// 프로바이더별 스트림 한 줄(SSE `data:` 또는 Ollama NDJSON)을 이벤트로 해석한다.
+pub(crate) fn parse_stream_line(provider: &str, line: &str) -> Vec<StreamEvent> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    let payload = if provider == "ollama" {
+        trimmed
+    } else {
+        match trimmed.strip_prefix("data:") {
+            Some(rest) => rest.trim(),
+            None => return Vec::new(), // event:/id:/주석 줄 무시
+        }
+    };
+    if payload == "[DONE]" {
+        return vec![StreamEvent::Done];
+    }
+    let Ok(v) = serde_json::from_str::<Value>(payload) else {
+        return Vec::new();
+    };
+    let mut events = Vec::new();
+    let generic_error = |v: &Value| StreamEvent::Error {
+        code: "E16".into(),
+        message: json_error_message(v),
+    };
+    match provider {
+        "gemini" => {
+            if !v["error"].is_null() {
+                return vec![generic_error(&v)];
+            }
+            if let Some(reason) = v["promptFeedback"]["blockReason"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+            {
+                return vec![StreamEvent::Error {
+                    code: "E18".into(),
+                    message: format!("Gemini 요청이 차단되었습니다 (blockReason: {reason})"),
+                }];
+            }
+            let cand = &v["candidates"][0];
+            let text: String = cand["content"]["parts"]
+                .as_array()
+                .map(|parts| parts.iter().filter_map(|p| p["text"].as_str()).collect())
+                .unwrap_or_default();
+            if !text.is_empty() {
+                events.push(StreamEvent::Delta(text));
+            }
+            if let Some(reason) = cand["finishReason"].as_str().map(str::trim) {
+                if !reason.is_empty()
+                    && !matches!(reason, "STOP" | "MAX_TOKENS" | "FINISH_REASON_UNSPECIFIED")
+                {
+                    events.push(StreamEvent::Error {
+                        code: "E18".into(),
+                        message: format!(
+                            "Gemini 응답이 차단되거나 비정상 종료되었습니다 (finishReason: {reason})"
+                        ),
+                    });
+                }
+            }
+        }
+        "openai" | "openai_compat" => {
+            if !v["error"].is_null() {
+                return vec![generic_error(&v)];
+            }
+            if let Some(text) = v["choices"][0]["delta"]["content"].as_str() {
+                if !text.is_empty() {
+                    events.push(StreamEvent::Delta(text.to_string()));
+                }
+            }
+        }
+        "claude" => match v["type"].as_str().unwrap_or("") {
+            "content_block_delta" => {
+                if v["delta"]["type"].as_str() == Some("text_delta") {
+                    if let Some(text) = v["delta"]["text"].as_str() {
+                        if !text.is_empty() {
+                            events.push(StreamEvent::Delta(text.to_string()));
+                        }
+                    }
+                }
+            }
+            "message_stop" => events.push(StreamEvent::Done),
+            "error" => events.push(generic_error(&v)),
+            _ => {}
+        },
+        "ollama" => {
+            if !v["error"].is_null() {
+                return vec![generic_error(&v)];
+            }
+            if let Some(text) = v["message"]["content"].as_str() {
+                if !text.is_empty() {
+                    events.push(StreamEvent::Delta(text.to_string()));
+                }
+            }
+            if v["done"].as_bool() == Some(true) {
+                events.push(StreamEvent::Done);
+            }
+        }
+        _ => {}
+    }
+    events
+}
+
+/// 오류 메시지에서 `HTTP 401` 형태의 상태 코드를 추출한다.
+fn extract_http_status(message: &str) -> Option<u32> {
+    let idx = message.find("HTTP ")?;
+    let digits: String = message[idx + 5..]
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    digits.parse().ok().filter(|code| (100..600).contains(code))
+}
+
+/// N2: 프론트 오류 상세(E16/E20/E22 등)로 노출되는 한국어 진단 문구 → 영문 대응표.
+/// 긴 문구가 먼저 치환되도록 길이 내림차순으로 적용한다.
+const ERROR_DETAIL_EN: &[(&str, &str)] = &[
+    // WinHTTP 단계별 실패
+    ("WinHTTP 세션 초기화에 실패했습니다", "Failed to initialize WinHTTP session"),
+    ("서버 연결에 실패했습니다", "Failed to connect to server"),
+    ("HTTP 요청 생성에 실패했습니다", "Failed to create HTTP request"),
+    ("HTTP 요청 전송에 실패했습니다", "Failed to send HTTP request"),
+    ("HTTP 응답 수신에 실패했습니다", "Failed to receive HTTP response"),
+    ("응답 데이터 크기 조회에 실패했습니다", "Failed to query response data size"),
+    ("응답 데이터 읽기에 실패했습니다", "Failed to read response data"),
+    ("현재 OS에서는 WinHTTP를 지원하지 않습니다", "WinHTTP is not supported on this OS"),
+    ("요청이 취소되었습니다", "Request was cancelled"),
+    // WinHTTP 오류 코드 힌트
+    ("요청/응답 타임아웃", "request/response timed out"),
+    ("호스트 DNS 조회 실패", "host DNS lookup failed"),
+    ("서버에 연결할 수 없음", "cannot connect to server"),
+    ("서버와의 연결이 중단됨", "connection to server was reset"),
+    ("올바르지 않은 HTTP 응답", "invalid HTTP response"),
+    ("TLS/보안 연결 실패", "TLS/secure connection failed"),
+    ("WinHTTP 오류", "WinHTTP error"),
+    // URL 파싱
+    ("지원하지 않는 URL 스킴입니다 (http/https만 허용)", "Unsupported URL scheme (only http/https allowed)"),
+    ("호스트가 비어 있습니다", "Host is empty"),
+    ("잘못된 포트 번호입니다", "Invalid port number"),
+    // 응답 파싱
+    ("JSON 파싱 실패", "Failed to parse JSON"),
+    ("지원하지 않는 AI 프로바이더입니다", "Unsupported AI provider"),
+    ("Gemini 응답 후보(candidates)가 비어 있습니다", "Gemini returned no candidates"),
+    ("Gemini 응답이 최대 토큰 제한으로 비어 있습니다", "Gemini response is empty due to the max token limit"),
+    ("Gemini 응답이 차단되거나 비정상 종료되었습니다", "Gemini response was blocked or ended abnormally"),
+    ("Gemini 요청이 차단되었습니다", "Gemini request was blocked"),
+    ("AI 응답 본문이 비어 있습니다", "AI response body is empty"),
+    ("응답 본문이 비어 있습니다", "response body is empty"),
+    // 노트·웹훅
+    ("전송할 내용이 비어 있습니다", "There is no content to send"),
+    ("저장할 노트 내용이 비어 있습니다", "There is no note content to save"),
+    ("기본 노트 경로를 확인할 수 없습니다", "Could not resolve the default note path"),
+    ("노트 파일 메타데이터 조회 실패", "Failed to read note file metadata"),
+    ("노트 디렉터리 생성 실패", "Failed to create note directory"),
+    ("노트 폴더 생성 실패", "Failed to create note folder"),
+    ("노트 폴더 열기 실패", "Failed to open note folder"),
+    ("노트 파일 생성 실패", "Failed to create note file"),
+    ("노트 파일 열기 실패", "Failed to open note file"),
+    ("노트 파일 탐색 실패", "Failed to seek note file"),
+    ("노트 파일 읽기 실패", "Failed to read note file"),
+    ("노트 파일 쓰기 실패", "Failed to write note file"),
+];
+
+/// 한글 음절·자모 여부 (N2 검증용)
+pub(crate) fn is_hangul(c: char) -> bool {
+    matches!(c as u32, 0xAC00..=0xD7A3 | 0x1100..=0x11FF | 0x3130..=0x318F | 0xA960..=0xA97F | 0xD7B0..=0xD7FF)
+}
+
+/// N2: 오류 상세를 현재 언어에 맞춘다. ko는 원문 유지, en은 대응표로 치환한 뒤
+/// OS 메시지 등 남은 한글 토큰을 제거해 한국어가 1자도 섞이지 않게 한다.
+pub(crate) fn localize_error_detail(lang: &str, message: &str) -> String {
+    if lang == "ko" || !message.chars().any(is_hangul) {
+        return message.to_string();
+    }
+    let mut table: Vec<&(&str, &str)> = ERROR_DETAIL_EN.iter().collect();
+    table.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
+    let mut out = message.to_string();
+    for (ko, en) in table {
+        if out.contains(ko) {
+            out = out.replace(ko, en);
+        }
+    }
+    if !out.chars().any(is_hangul) {
+        return out;
+    }
+    // 안전망: `E16:` 같은 오류 코드 접두는 보존하고, 한글이 포함된 공백 단위 토큰을 제거한다
+    let (code_prefix, rest) = match out.split_once(':') {
+        Some((code, rest))
+            if (2..=4).contains(&code.len())
+                && code.starts_with('E')
+                && code[1..].chars().all(|c| c.is_ascii_digit()) =>
+        {
+            (format!("{code}:"), rest.to_string())
+        }
+        _ => (String::new(), out.clone()),
+    };
+    let kept: Vec<&str> = rest
+        .split_whitespace()
+        .filter(|tok| !tok.chars().any(is_hangul))
+        .collect();
+    let cleaned = kept
+        .join(" ")
+        .replace(" :", ":")
+        .replace("( ", "(")
+        .replace(" )", ")");
+    let cleaned = cleaned.trim().trim_end_matches([':', ',']).trim();
+    if cleaned.chars().any(|c| c.is_ascii_alphanumeric()) {
+        format!("{code_prefix}{cleaned}")
+    } else {
+        format!("{code_prefix}Operation failed")
+    }
+}
+
+/// 현재 UI 언어(`ko`/`en`)로 오류 결과를 현지화한다. (커맨드 경계용)
+fn localize_result<T>(app: &AppHandle, result: Result<T, String>) -> Result<T, String> {
+    result.map_err(|e| {
+        let lang = app.state::<SettingsState>().language_info().resolved;
+        localize_error_detail(&lang, &e)
+    })
+}
+
+/// 오류 메시지에서 `code=12029` 형태의 WinHTTP 오류 코드를 추출한다.
+fn extract_winhttp_code(message: &str) -> Option<u32> {
+    let idx = message.find("code=")?;
+    let digits: String = message[idx + 5..]
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    digits.parse().ok()
+}
+
+/// AI 호출 실패 메시지를 5종 진단(`diagnosis_kind`)으로 분류한다. (F38)
+pub(crate) fn classify_ai_error(provider: &str, message: &str) -> &'static str {
+    let lower = message.to_ascii_lowercase();
+    let http = extract_http_status(message);
+    let win = extract_winhttp_code(message);
+    if provider == "ollama" {
+        if matches!(win, Some(12029 | 12007 | 12002 | 12030))
+            || lower.contains("connection refused")
+            || message.contains("연결할 수 없음")
+        {
+            return "ollama_unreachable";
+        }
+        if http == Some(404) || lower.contains("not found") || lower.contains("try pulling") {
+            return "ollama_model_missing";
+        }
+    }
+    if matches!(http, Some(401 | 403))
+        || message.contains("API_KEY_INVALID")
+        || lower.contains("invalid_api_key")
+        || lower.contains("authentication_error")
+        || lower.contains("permission_denied")
+    {
+        return "auth_failed";
+    }
+    if http == Some(429)
+        || message.contains("RESOURCE_EXHAUSTED")
+        || lower.contains("rate_limit")
+        || lower.contains("quota")
+    {
+        return "rate_limit";
+    }
+    if matches!(win, Some(12175 | 12038 | 12157 | 12015 | 12169 | 12044 | 12045))
+        || message.contains("TLS")
+        || lower.contains("proxy")
+        || lower.contains("certificate")
+    {
+        return "proxy_or_tls";
+    }
+    "unknown"
+}
+
+/// 말풍선 첨부 항목 (ask_pet_ai_stream 입력 및 read_attachment_file 반환 공통)
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChatAttachment {
+    /// "text" | "image" | "clipboard"
+    pub kind: String,
+    /// 파일명 또는 "클립보드"
+    pub name: String,
+    /// 바이트 크기 또는 문자 수 표시용
+    pub size_bytes: u64,
+    /// 텍스트/코드/클립보드 본문 (최대 12,000자)
+    pub text_content: Option<String>,
+    /// 이미지 Base64 (data URL 또는 순수 Base64)
+    pub image_base64: Option<String>,
+    /// 원본 로컬 파일 경로 (출처 배지 클릭 열기용, 클립보드는 None)
+    pub file_path: Option<String>,
+}
+
+/// 백그라운드 스트림 워커 입력
+struct StreamJob {
+    request_id: String,
+    mode: String,
+    user_text: String,
+    include_screen: bool,
+    include_notes: bool,
+    include_knowledge: bool,
+    note_profile: Option<String>,
+    provided_image: Option<String>,
+    provided_title: Option<String>,
+    history: Vec<ChatTurn>,
+    role: String,
+    attachments: Vec<ChatAttachment>,
+    lang: String,
+    pet_kind: String,
+    ai_settings: AiSettings,
+    target: ProviderTarget,
+}
+
+/// 첨부 목록을 엔타이틀먼트·형식·용량 기준으로 검증·정리한다. (Free 1개 E10 / Pro 3개 E23)
+pub(crate) fn validate_attachments(
+    attachments: Vec<ChatAttachment>,
+    is_pro: bool,
+) -> Result<Vec<ChatAttachment>, String> {
+    if !is_pro && attachments.len() > 1 {
+        return Err("E10:PRO_REQUIRED".into());
+    }
+    if attachments.len() > 3 {
+        return Err("E23:ATTACHMENTS_MAX_3".into());
+    }
+    // Base64 10MB 원본 ≈ 13.4MB 문자열 + data URL 접두사 여유
+    const MAX_IMAGE_B64_LEN: usize = (MAX_IMAGE_FILE_BYTES as usize / 3 + 1) * 4 + 64;
+    let mut out = Vec::with_capacity(attachments.len());
+    for mut att in attachments {
+        att.kind = att.kind.trim().to_ascii_lowercase();
+        att.name = att.name.trim().chars().take(120).collect();
+        match att.kind.as_str() {
+            "text" | "clipboard" => {
+                let text = att.text_content.take().unwrap_or_default();
+                let clipped: String = text.chars().take(MAX_ATTACHMENT_TEXT_CHARS).collect();
+                att.text_content = Some(clipped);
+                att.image_base64 = None;
+            }
+            "image" => {
+                let b64 = att.image_base64.take().unwrap_or_default();
+                if b64.trim().is_empty() || b64.len() > MAX_IMAGE_B64_LEN {
+                    return Err("E23:FILE_TOO_LARGE".into());
+                }
+                att.image_base64 = Some(b64);
+                att.text_content = None;
+            }
+            _ => return Err("E23:UNSUPPORTED_FILE_TYPE".into()),
+        }
+        if att.kind == "clipboard" {
+            att.file_path = None;
+        }
+        out.push(att);
+    }
+    Ok(out)
+}
+
+/// 펫 AI 질문을 실시간 스트리밍으로 실행한다. (사전 검증 실패는 즉시 Err, 통과 시 백그라운드 스트리밍 후 즉시 Ok)
+#[tauri::command]
+pub async fn ask_pet_ai_stream(
+    app: AppHandle,
+    request_id: String,
+    mode: String,
+    prompt: Option<String>,
+    include_screen: Option<bool>,
+    include_notes: Option<bool>,
+    include_knowledge: Option<bool>,
+    note_profile: Option<String>,
+    use_clipboard: Option<bool>,
+    image_base64: Option<String>,
+    target_title: Option<String>,
+    history: Option<Vec<ChatTurn>>,
+    ai_role: Option<String>,
+    custom_prompt: Option<String>,
+    attachments: Option<Vec<ChatAttachment>>,
+) -> Result<(), String> {
+    // N2: 오류 상세를 현재 UI 언어로 현지화
+    let result = ask_pet_ai_stream_impl(app.clone(), request_id, mode, prompt, include_screen, include_notes, include_knowledge, note_profile, use_clipboard, image_base64, target_title, history, ai_role, custom_prompt, attachments).await;
+    localize_result(&app, result)
+}
+
+async fn ask_pet_ai_stream_impl(
+    app: AppHandle,
+    request_id: String,
+    mode: String,
+    prompt: Option<String>,
+    include_screen: Option<bool>,
+    include_notes: Option<bool>,
+    include_knowledge: Option<bool>,
+    note_profile: Option<String>,
+    use_clipboard: Option<bool>,
+    image_base64: Option<String>,
+    target_title: Option<String>,
+    history: Option<Vec<ChatTurn>>,
+    ai_role: Option<String>,
+    custom_prompt: Option<String>,
+    attachments: Option<Vec<ChatAttachment>>,
+) -> Result<(), String> {
+    let request_id = request_id.trim().to_string();
+    if request_id.is_empty() {
+        return Err("E16:INVALID_REQUEST_ID".into());
+    }
+    let settings_state = app.state::<SettingsState>();
+    let ai_settings = settings_state.ai_settings();
+    let is_pro = app.state::<EntitlementState>().is_pro();
+    let pet_settings = settings_state.effective_pet_settings(is_pro);
+    let lang = settings_state.language_info().resolved;
+
+    let (role, custom_skill_prompt) =
+        resolve_role_and_skill(ai_role, custom_prompt, &ai_settings, is_pro)?;
+    let target = ProviderTarget::from_settings(&ai_settings);
+    target.ensure_ready()?;
+    let attachments = validate_attachments(attachments.unwrap_or_default(), is_pro)?;
+
+    let normalized_mode = mode.trim().to_ascii_lowercase();
+    let is_clipboard_mode = matches!(
+        normalized_mode.as_str(),
+        "translate" | "summarize" | "explain_error" | "polish"
+    );
+    let mut user_text = prompt.unwrap_or_default().trim().to_string();
+    if use_clipboard.unwrap_or(false)
+        || (is_clipboard_mode && user_text.is_empty() && attachments.is_empty())
+    {
+        let clip = clipboard_util::read_clipboard_text().unwrap_or_default();
+        let trimmed = clip.trim();
+        if trimmed.is_empty() {
+            return Err("E15:CLIPBOARD_EMPTY".into());
+        }
+        user_text = trimmed.to_string();
+    }
+    if let Some(cp) = custom_skill_prompt {
+        user_text = if user_text.is_empty() {
+            cp
+        } else {
+            format!("{cp}\n\n{user_text}")
+        };
+    }
+
+    let job = StreamJob {
+        request_id: request_id.clone(),
+        mode: normalized_mode,
+        user_text,
+        include_screen: include_screen.unwrap_or(false),
+        include_notes: include_notes.unwrap_or(false),
+        // 로컬 지식 폴더 RAG는 Pro 전용 (비Pro는 비파괴적으로 무시)
+        include_knowledge: include_knowledge.unwrap_or(false) && is_pro,
+        note_profile,
+        provided_image: image_base64
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty()),
+        provided_title: target_title
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty()),
+        history: clamp_chat_history(history, is_pro),
+        role,
+        attachments,
+        lang,
+        pet_kind: pet_settings.pet_kind,
+        ai_settings,
+        target,
+    };
+
+    let ctl = StreamControl {
+        cancelled: Arc::new(AtomicBool::new(false)),
+        timed_out: Arc::new(AtomicBool::new(false)),
+        first_token: Arc::new(AtomicBool::new(false)),
+        finished: Arc::new(AtomicBool::new(false)),
+        req_handle: Arc::new(AtomicUsize::new(0)),
+    };
+    {
+        // 동시 1스트림: 기존 활성 스트림은 먼저 취소(핸들 원자적 닫기)한 뒤 교체
+        let mut slot = ACTIVE_STREAM.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(prev) = slot.take() {
+            prev.cancelled.store(true, Ordering::SeqCst);
+            close_request_handle(&prev.req_handle);
+        }
+        *slot = Some(ActiveStreamHandle {
+            request_id,
+            cancelled: ctl.cancelled.clone(),
+            req_handle: ctl.req_handle.clone(),
+        });
+    }
+
+    pet::apply_mood(PetMood::Thinking);
+    std::thread::spawn(move || run_stream_worker(app, job, ctl));
+    Ok(())
+}
+
+/// 진행 중인 스트리밍 요청을 취소한다. (요청 ID 일치 시 true)
+#[tauri::command]
+pub fn cancel_pet_ai(request_id: String) -> Result<bool, String> {
+    let slot = ACTIVE_STREAM.lock().unwrap_or_else(|e| e.into_inner());
+    match slot.as_ref() {
+        Some(active) if active.request_id == request_id.trim() => {
+            active.cancelled.store(true, Ordering::SeqCst);
+            close_request_handle(&active.req_handle);
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+/// 텍스트 첨부를 사용자 프롬프트 앞에 코드 블록으로 주입한다.
+fn attachments_prompt_block(attachments: &[ChatAttachment], lang: &str) -> String {
+    let mut blocks = Vec::new();
+    for att in attachments {
+        let Some(text) = att.text_content.as_deref().filter(|t| !t.trim().is_empty()) else {
+            continue;
+        };
+        let head = if lang == "ko" {
+            format!("[첨부: {}]", att.name)
+        } else {
+            format!("[Attachment: {}]", att.name)
+        };
+        blocks.push(format!("{head}\n```\n{text}\n```"));
+    }
+    blocks.join("\n\n")
+}
+
+type StreamOutcome = (
+    String,
+    Option<String>,
+    Vec<SourceCitation>,
+    Result<(), (String, String)>,
+);
+
+/// 스트림 워커 본체 (컨텍스트 수집 → 프롬프트 조립 → WinHTTP 스트리밍 → 이벤트 발행)
+fn run_stream_worker(app: AppHandle, job: StreamJob, ctl: StreamControl) {
+    let _serial = STREAM_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let request_id = job.request_id.clone();
+    let provider = job.target.provider.clone();
+    let model = job.target.model.clone();
+
+    let (full_text, resolved_title, sources, result) = prepare_and_stream(&app, &job, &ctl);
+    ctl.finished.store(true, Ordering::SeqCst);
+    close_request_handle(&ctl.req_handle);
+
+    let emit_done = |aborted: bool| {
+        let _ = app.emit_to(
+            BUBBLE_WINDOW_LABEL,
+            "ai-stream-done",
+            json!({
+                "request_id": request_id,
+                "full_text": full_text,
+                "provider": provider,
+                "model": model,
+                "target_title": resolved_title,
+                "sources": sources,
+                "aborted": aborted,
+            }),
+        );
+    };
+    // N2: 오류 이벤트 상세를 현재 UI 언어로 현지화 (진단 분류는 원문으로 먼저 수행)
+    let lang = app.state::<SettingsState>().language_info().resolved;
+    let emit_error = |code: &str, message: &str, kind: Option<&str>| {
+        let message = localize_error_detail(&lang, message);
+        let _ = app.emit_to(
+            BUBBLE_WINDOW_LABEL,
+            "ai-stream-error",
+            json!({
+                "request_id": request_id,
+                "code": code,
+                "message": message,
+                "diagnosis_kind": kind,
+            }),
+        );
+    };
+
+    if ctl.cancelled.load(Ordering::SeqCst) {
+        // 사용자 취소: 오류가 아닌 부분 응답 보존 완료로 처리
+        pet::apply_mood(PetMood::Idle);
+        emit_done(true);
+    } else if ctl.timed_out.load(Ordering::SeqCst) {
+        pet::apply_mood(PetMood::Idle);
+        let kind = if provider == "ollama" && !ctl.first_token.load(Ordering::SeqCst) {
+            Some("ollama_unreachable")
+        } else {
+            None
+        };
+        emit_error("E20", "AI response timed out", kind);
+    } else {
+        match result {
+            Ok(()) if !full_text.trim().is_empty() => {
+                settings::increment_ai_help(&app);
+                pet::apply_mood(PetMood::Cheer);
+                emit_done(false);
+            }
+            Ok(()) => {
+                pet::apply_mood(PetMood::Idle);
+                let code = if provider == "gemini" { "E18" } else { "E16" };
+                emit_error(code, "AI 응답 본문이 비어 있습니다.", None);
+            }
+            Err((code, message)) => {
+                pet::apply_mood(PetMood::Idle);
+                let code = if extract_winhttp_code(&message) == Some(12002) {
+                    "E20".to_string()
+                } else {
+                    code
+                };
+                let kind = classify_ai_error(&provider, &message);
+                let kind = if kind == "unknown" { None } else { Some(kind) };
+                emit_error(&code, &message, kind);
+            }
+        }
+    }
+
+    let mut slot = ACTIVE_STREAM.lock().unwrap_or_else(|e| e.into_inner());
+    if slot
+        .as_ref()
+        .map(|a| a.request_id == job.request_id)
+        .unwrap_or(false)
+    {
+        *slot = None;
+    }
+}
+
+/// 컨텍스트(화면·노트·지식 폴더·첨부)를 수집해 프롬프트를 만들고 스트리밍을 수행한다.
+fn prepare_and_stream(app: &AppHandle, job: &StreamJob, ctl: &StreamControl) -> StreamOutcome {
+    let mut sources: Vec<SourceCitation> = Vec::new();
+    let mut images: Vec<String> = Vec::new();
+    let mut resolved_title = job.provided_title.clone();
+
+    if ctl.cancelled.load(Ordering::SeqCst) {
+        return (String::new(), resolved_title, sources, Ok(()));
+    }
+
+    if let Some(b64) = job.provided_image.clone() {
+        images.push(b64);
+    } else if job.include_screen || job.mode == "screen_analyze" {
+        match screen_capture::capture_active_or_screen(Some(app)) {
+            Ok(cap) => {
+                images.push(cap.base64_png);
+                resolved_title = Some(cap.target_title);
+            }
+            Err(e) => {
+                return (
+                    String::new(),
+                    resolved_title,
+                    sources,
+                    Err(("E16".into(), e.to_string())),
+                );
+            }
+        }
+    }
+
+    let system_prompt =
+        build_system_prompt_with_role(&job.pet_kind, &job.mode, &job.role, &job.lang);
+    let mut user_text = job.user_text.clone();
+    if user_text.is_empty() && !job.attachments.is_empty() {
+        user_text = if job.lang == "ko" {
+            "첨부한 파일을 분석해서 핵심을 요약해줘.".into()
+        } else {
+            "Analyze the attached files and summarize the key points.".into()
+        };
+    }
+    let query_text = user_text.clone();
+    let mut final_user_prompt = build_user_prompt(&job.mode, &user_text, &job.lang);
+
+    // 첨부 (텍스트는 프롬프트, 이미지는 멀티모달 파트) + 출처 배지
+    let attach_block = attachments_prompt_block(&job.attachments, &job.lang);
+    if !attach_block.is_empty() {
+        final_user_prompt = format!("{attach_block}\n\n---\n\n{final_user_prompt}");
+    }
+    for att in &job.attachments {
+        if let Some(b64) = att.image_base64.clone() {
+            images.push(b64);
+        }
+        sources.push(SourceCitation {
+            kind: "attachment".into(),
+            label: att.name.clone(),
+            file_path: att.file_path.clone(),
+        });
+    }
+
+    // 로컬 지식 폴더 RAG (Pro, 상위 5스니펫 · 합계 4,000자)
+    if job.include_knowledge && !job.ai_settings.knowledge_folders.is_empty() {
+        let hits = search_knowledge_folders(&job.ai_settings.knowledge_folders, &query_text);
+        if !hits.is_empty() {
+            let ctx = hits
+                .iter()
+                .map(|h| format!("[{}]\n{}", h.label, h.snippet))
+                .collect::<Vec<_>>()
+                .join("\n\n");
+            let prefix = if job.lang == "ko" {
+                "다음은 사용자가 등록한 로컬 지식 폴더에서 찾은 관련 문서 발췌입니다. 답변 근거로 활용하세요:"
+            } else {
+                "Here are relevant excerpts from the user's local knowledge folders. Use them as grounding:"
+            };
+            final_user_prompt = format!("{prefix}\n\n{ctx}\n\n---\n\n{final_user_prompt}");
+            let mut seen: HashSet<PathBuf> = HashSet::new();
+            for h in &hits {
+                if seen.insert(h.file_path.clone()) {
+                    sources.push(SourceCitation {
+                        kind: "knowledge_file".into(),
+                        label: h.label.clone(),
+                        file_path: Some(h.file_path.to_string_lossy().to_string()),
+                    });
+                }
+            }
+        }
+    }
+
+    // 로컬 노트 RAG
+    if job.include_notes {
+        if let Ok(note_path) = resolve_note_file_path_with_profile(
+            app,
+            None,
+            &job.ai_settings.note_file_path,
+            job.note_profile.as_deref(),
+        ) {
+            if note_path.exists() {
+                if let Ok(relevant) = search_relevant_notes_from_path(&note_path, &query_text, 4) {
+                    if !relevant.is_empty() {
+                        let ctx = relevant
+                            .iter()
+                            .map(|n| {
+                                let head = if n.title.is_empty() {
+                                    n.timestamp.clone()
+                                } else {
+                                    format!("{} — {}", n.timestamp, n.title)
+                                };
+                                let snippet: String = n.content.chars().take(450).collect();
+                                format!("[{head}]\n{snippet}")
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\n\n");
+                        let prefix = if job.lang == "ko" {
+                            "다음은 사용자의 과거 노트 중 관련성이 높은 기록입니다. 답변에 적극 참고하세요:"
+                        } else {
+                            "Here are relevant excerpts from the user's saved notes for context:"
+                        };
+                        final_user_prompt =
+                            format!("{prefix}\n\n{ctx}\n\n---\n\n{final_user_prompt}");
+                        sources.push(SourceCitation {
+                            kind: "note".into(),
+                            label: note_path
+                                .file_name()
+                                .map(|n| n.to_string_lossy().to_string())
+                                .unwrap_or_else(|| "Wobble_Notes.md".into()),
+                            file_path: Some(note_path.to_string_lossy().to_string()),
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    let (url, headers, body) = match build_provider_request(
+        &job.target,
+        &system_prompt,
+        &job.history,
+        &final_user_prompt,
+        &images,
+        true,
+    ) {
+        Ok(v) => v,
+        Err(e) => return (String::new(), resolved_title, sources, Err(("E16".into(), e))),
+    };
+
+    // 타임아웃 감시 스레드: 첫 토큰 30초 / 전체 120초 초과 시 핸들을 닫아 블로킹 읽기를 즉시 해제
+    {
+        let watch = ctl.clone();
+        let started = Instant::now();
+        std::thread::spawn(move || {
+            loop {
+                std::thread::sleep(Duration::from_millis(100));
+                if watch.finished.load(Ordering::SeqCst) || watch.cancelled.load(Ordering::SeqCst)
+                {
+                    break;
+                }
+                let elapsed = started.elapsed();
+                let first_limit_hit = !watch.first_token.load(Ordering::SeqCst)
+                    && elapsed > STREAM_FIRST_TOKEN_TIMEOUT;
+                if first_limit_hit || elapsed > STREAM_TOTAL_TIMEOUT {
+                    watch.timed_out.store(true, Ordering::SeqCst);
+                    close_request_handle(&watch.req_handle);
+                    break;
+                }
+            }
+        });
+    }
+
+    let mut full_text = String::new();
+    let mut stream_error: Option<(String, String)> = None;
+    let mut decoder = LineDecoder::default();
+    let provider = job.target.provider.clone();
+    let request_id = job.request_id.clone();
+
+    let handle_line =
+        |line: &str, full_text: &mut String, stream_error: &mut Option<(String, String)>| -> bool {
+            for ev in parse_stream_line(&provider, line) {
+                match ev {
+                    StreamEvent::Delta(delta) => {
+                        if !delta.trim().is_empty() {
+                            ctl.first_token.store(true, Ordering::SeqCst);
+                        }
+                        full_text.push_str(&delta);
+                        let _ = app.emit_to(
+                            BUBBLE_WINDOW_LABEL,
+                            "ai-stream-chunk",
+                            json!({ "request_id": request_id, "delta": delta }),
+                        );
+                    }
+                    StreamEvent::Done => return false,
+                    StreamEvent::Error { code, message } => {
+                        *stream_error = Some((code, message));
+                        return false;
+                    }
+                }
+            }
+            true
+        };
+
+    let header_refs: Vec<&str> = headers.iter().map(String::as_str).collect();
+    let net_result = http_post_stream(&url, &header_refs, &body, ctl, &mut |bytes: &[u8]| {
+        for line in decoder.push(bytes) {
+            if !handle_line(&line, &mut full_text, &mut stream_error) {
+                return false;
+            }
+        }
+        !ctl.cancelled.load(Ordering::SeqCst)
+    });
+    if stream_error.is_none() && net_result.is_ok() {
+        if let Some(rest) = decoder.finish() {
+            handle_line(&rest, &mut full_text, &mut stream_error);
+        }
+    }
+
+    let result = if let Some(err) = stream_error {
+        Err(err)
+    } else {
+        net_result.map_err(|e| ("E16".to_string(), e))
+    };
+    (full_text, resolved_title, sources, result)
+}
+
+/// WinHTTP로 POST 후 응답 본문을 청크 단위로 콜백에 전달한다. (콜백이 false를 반환하면 중단)
+#[cfg(target_os = "windows")]
+fn http_post_stream(
+    url: &str,
+    extra_headers: &[&str],
+    body: &str,
+    ctl: &StreamControl,
+    on_bytes: &mut dyn FnMut(&[u8]) -> bool,
+) -> Result<(), String> {
+    use core::ffi::c_void;
+    use windows_sys::Win32::Networking::WinHttp::{
+        WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_FLAG_SECURE,
+        WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE, WinHttpConnect, WinHttpOpen,
+        WinHttpOpenRequest, WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpReadData,
+        WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetTimeouts,
+    };
+
+    /// 요청 핸들 RAII 가드 (취소 측과 동일한 원자적 1회 닫기 사용)
+    struct RequestGuard(Arc<AtomicUsize>);
+    impl Drop for RequestGuard {
+        fn drop(&mut self) {
+            close_request_handle(&self.0);
+        }
+    }
+
+    let (is_https, host, port, path) = parse_http_url(url)?;
+    let agent_w = to_wide_nul("Wobble/0.5");
+    let mut session = unsafe {
+        WinHttpOpen(
+            agent_w.as_ptr(),
+            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+        )
+    };
+    if session.is_null() {
+        session = unsafe {
+            WinHttpOpen(
+                agent_w.as_ptr(),
+                WINHTTP_ACCESS_TYPE_NO_PROXY,
+                std::ptr::null(),
+                std::ptr::null(),
+                0,
+            )
+        };
+    }
+    if session.is_null() {
+        return Err(winhttp_error_detail("WinHTTP 세션 초기화에 실패했습니다"));
+    }
+    let _session_guard = WinHttpHandle(session);
+    unsafe {
+        WinHttpSetTimeouts(session, 15_000, 15_000, 30_000, 30_000);
+    }
+
+    let host_w = to_wide_nul(&host);
+    let connect = unsafe { WinHttpConnect(session, host_w.as_ptr(), port, 0) };
+    if connect.is_null() {
+        return Err(winhttp_error_detail(&format!("서버 연결에 실패했습니다: {host}:{port}")));
+    }
+    let _connect_guard = WinHttpHandle(connect);
+
+    let method_w = to_wide_nul("POST");
+    let path_w = to_wide_nul(&path);
+    let flags = if is_https { WINHTTP_FLAG_SECURE } else { 0 };
+    let request = unsafe {
+        WinHttpOpenRequest(
+            connect,
+            method_w.as_ptr(),
+            path_w.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            std::ptr::null(),
+            flags,
+        )
+    };
+    if request.is_null() {
+        return Err(winhttp_error_detail("HTTP 요청 생성에 실패했습니다"));
+    }
+    ctl.req_handle.store(request as usize, Ordering::SeqCst);
+    let _request_guard = RequestGuard(ctl.req_handle.clone());
+    // 핸들 저장 전에 이미 취소/타임아웃되었으면 즉시 닫고 종료
+    if ctl.cancelled.load(Ordering::SeqCst) || ctl.timed_out.load(Ordering::SeqCst) {
+        return Err("요청이 취소되었습니다.".into());
+    }
+
+    let mut headers = String::from("Content-Type: application/json\r\n");
+    for h in extra_headers {
+        headers.push_str(h);
+        headers.push_str("\r\n");
+    }
+    let headers_w = to_wide_nul(&headers);
+    let body_bytes = body.as_bytes();
+    let sent = unsafe {
+        WinHttpSendRequest(
+            request,
+            headers_w.as_ptr(),
+            (headers_w.len() - 1) as u32,
+            body_bytes.as_ptr() as *mut c_void,
+            body_bytes.len() as u32,
+            body_bytes.len() as u32,
+            0,
+        )
+    };
+    if sent == 0 {
+        return Err(winhttp_error_detail("HTTP 요청 전송에 실패했습니다"));
+    }
+    if unsafe { WinHttpReceiveResponse(request, std::ptr::null_mut()) } == 0 {
+        return Err(winhttp_error_detail("HTTP 응답 수신에 실패했습니다"));
+    }
+    if ctl.req_handle.load(Ordering::SeqCst) == 0 {
+        return Err("요청이 취소되었습니다.".into());
+    }
+
+    let mut status_code: u32 = 0;
+    let mut status_size: u32 = std::mem::size_of::<u32>() as u32;
+    unsafe {
+        WinHttpQueryHeaders(
+            request,
+            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+            std::ptr::null(),
+            &mut status_code as *mut u32 as *mut c_void,
+            &mut status_size,
+            std::ptr::null_mut(),
+        );
+    }
+
+    let mut error_body: Vec<u8> = Vec::new();
+    loop {
+        // 취소·타임아웃 스레드가 핸들을 이미 닫았으면(0으로 swap) 닫힌 핸들로 WinHTTP를 다시 호출하지 않는다
+        if ctl.cancelled.load(Ordering::SeqCst) || ctl.req_handle.load(Ordering::SeqCst) == 0 {
+            break;
+        }
+        let mut available: u32 = 0;
+        if unsafe { WinHttpQueryDataAvailable(request, &mut available) } == 0 {
+            return Err(winhttp_error_detail("응답 데이터 크기 조회에 실패했습니다"));
+        }
+        if available == 0 {
+            break;
+        }
+        let mut chunk = vec![0u8; available as usize];
+        let mut read: u32 = 0;
+        if unsafe {
+            WinHttpReadData(
+                request,
+                chunk.as_mut_ptr() as *mut c_void,
+                available,
+                &mut read,
+            )
+        } == 0
+        {
+            return Err(winhttp_error_detail("응답 데이터 읽기에 실패했습니다"));
+        }
+        let bytes = &chunk[..read as usize];
+        if status_code >= 400 {
+            // 오류 응답은 스트림 파싱 없이 본문(최대 64KB)을 모아 진단용 메시지로 반환
+            if error_body.len() < 64 * 1024 {
+                error_body.extend_from_slice(bytes);
+            }
+            continue;
+        }
+        if !on_bytes(bytes) {
+            break;
+        }
+    }
+
+    if status_code >= 400 {
+        let text = String::from_utf8_lossy(&error_body).to_string();
+        return Err(format!("HTTP {status_code}: {}", truncate_err(&text)));
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "windows"))]
+fn http_post_stream(
+    _url: &str,
+    _extra_headers: &[&str],
+    _body: &str,
+    _ctl: &StreamControl,
+    _on_bytes: &mut dyn FnMut(&[u8]) -> bool,
+) -> Result<(), String> {
+    Err("현재 OS에서는 WinHTTP를 지원하지 않습니다.".into())
+}
+
+// ===================================================================
+// v0.5 F39: 로컬 지식 폴더 RAG · 파일 첨부 · 안전한 출처 열기
+// ===================================================================
+
+/// 지식 폴더·텍스트 첨부 허용 확장자 19종 (V32)
+pub(crate) const TEXT_EXTENSIONS: [&str; 19] = [
+    "md", "txt", "ts", "tsx", "js", "jsx", "rs", "py", "java", "go", "json", "yaml", "yml",
+    "toml", "csv", "log", "html", "css", "sql",
+];
+/// 이미지 첨부 허용 확장자 5종 (V32)
+pub(crate) const IMAGE_EXTENSIONS: [&str; 5] = ["png", "jpg", "jpeg", "webp", "gif"];
+const MAX_TEXT_FILE_BYTES: u64 = 512 * 1024;
+const MAX_IMAGE_FILE_BYTES: u64 = 10 * 1024 * 1024;
+const MAX_ATTACHMENT_TEXT_CHARS: usize = 12_000;
+const MAX_FILES_PER_FOLDER: usize = 300;
+const MAX_FOLDER_DEPTH: usize = 16;
+const MAX_RAG_SNIPPETS: usize = 5;
+const MAX_RAG_TOTAL_CHARS: usize = 4_000;
+const RAG_CHUNK_CHARS: usize = 800;
+const MAX_RAG_CANDIDATES: usize = 5_000;
+const SKIPPED_DIRS: [&str; 4] = [".git", "node_modules", "target", "dist"];
+
+/// 사용자가 직접 첨부한 파일 경로 허용 목록 (출처 배지 클릭 열기용, 앱 실행 중에만 유지)
+static ATTACHMENT_ALLOWLIST: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+/// 질의를 검색 토큰(영숫자·한글 2자 이상, 소문자, 중복 제거)으로 분해한다.
+pub(crate) fn tokenize_query(query: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for raw in query.split(|c: char| !c.is_alphanumeric() && !('\u{AC00}'..='\u{D7A3}').contains(&c))
+    {
+        let tok = raw.trim().to_lowercase();
+        if tok.chars().count() >= 2 && !out.contains(&tok) {
+            out.push(tok);
+        }
+    }
+    out
+}
+
+fn has_text_extension(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(|e| TEXT_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
+        .unwrap_or(false)
+}
+
+/// 지식 폴더를 재귀 탐색해 허용 확장자 파일을 최대 300개까지 수집한다. (심볼릭 링크·빌드 폴더 제외)
+pub(crate) fn collect_knowledge_files(folder: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    let mut stack: Vec<(PathBuf, usize)> = vec![(folder.to_path_buf(), 0)];
+    while let Some((dir, depth)) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut children: Vec<_> = entries.flatten().collect();
+        children.sort_by_key(|e| e.file_name());
+        for entry in children {
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if ft.is_symlink() {
+                continue;
+            }
+            let path = entry.path();
+            if ft.is_dir() {
+                let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+                if depth < MAX_FOLDER_DEPTH && !SKIPPED_DIRS.contains(&name.as_str()) {
+                    stack.push((path, depth + 1));
+                }
+            } else if ft.is_file() && has_text_extension(&path) {
+                let small = entry
+                    .metadata()
+                    .map(|m| m.len() <= MAX_TEXT_FILE_BYTES)
+                    .unwrap_or(false);
+                if small {
+                    files.push(path);
+                    if files.len() >= MAX_FILES_PER_FOLDER {
+                        return files;
+                    }
+                }
+            }
+        }
+    }
+    files
+}
+
+/// 텍스트를 줄 단위로 최대 800자 청크로 나눈다.
+fn chunk_text(text: &str) -> Vec<String> {
+    let mut chunks = Vec::new();
+    let mut current = String::new();
+    let mut current_len = 0usize;
+    for line in text.lines() {
+        let line_len = line.chars().count();
+        if line_len > RAG_CHUNK_CHARS {
+            if !current.trim().is_empty() {
+                chunks.push(std::mem::take(&mut current));
+            }
+            current.clear();
+            current_len = 0;
+            let chars: Vec<char> = line.chars().collect();
+            for piece in chars.chunks(RAG_CHUNK_CHARS) {
+                chunks.push(piece.iter().collect());
+            }
+            continue;
+        }
+        if current_len + line_len + 1 > RAG_CHUNK_CHARS && !current.trim().is_empty() {
+            chunks.push(std::mem::take(&mut current));
+            current_len = 0;
+        }
+        current.push_str(line);
+        current.push('\n');
+        current_len += line_len + 1;
+    }
+    if !current.trim().is_empty() {
+        chunks.push(current);
+    }
+    chunks
+}
+
+/// 지식 폴더 검색 결과 스니펫
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct KnowledgeHit {
+    pub file_path: PathBuf,
+    pub label: String,
+    pub snippet: String,
+    pub score: f64,
+}
+
+/// 등록된 지식 폴더에서 질의와 관련된 상위 5개 스니펫(합계 4,000자)을 BM25로 검색한다.
+/// 존재하지 않는 폴더는 크래시 없이 건너뛴다. (US20-4)
+pub(crate) fn search_knowledge_folders(folders: &[String], query: &str) -> Vec<KnowledgeHit> {
+    let tokens = tokenize_query(query);
+    if tokens.is_empty() {
+        return Vec::new();
+    }
+    struct Candidate {
+        file_idx: usize,
+        text: String,
+        tf: Vec<usize>,
+        dl: f64,
+    }
+    let mut files: Vec<PathBuf> = Vec::new();
+    let mut candidates: Vec<Candidate> = Vec::new();
+    let mut df = vec![0usize; tokens.len()];
+    let mut total_chunks = 0usize;
+    let mut total_len = 0f64;
+
+    for folder in folders.iter().take(settings::MAX_KNOWLEDGE_FOLDERS) {
+        let root = Path::new(folder.trim());
+        if !root.is_dir() {
+            continue;
+        }
+        for path in collect_knowledge_files(root) {
+            let Ok(bytes) = fs::read(&path) else {
+                continue;
+            };
+            if bytes.iter().take(8192).any(|b| *b == 0) {
+                continue; // 바이너리 의심 파일 제외
+            }
+            let text = String::from_utf8_lossy(&bytes);
+            let text = text.trim_start_matches('\u{FEFF}');
+            let name_lc = path
+                .file_name()
+                .map(|n| n.to_string_lossy().to_lowercase())
+                .unwrap_or_default();
+            let file_idx = files.len();
+            files.push(path.clone());
+            for chunk in chunk_text(text) {
+                total_chunks += 1;
+                let dl = chunk.split_whitespace().count().max(1) as f64;
+                total_len += dl;
+                let lower = chunk.to_lowercase();
+                // 본문 등장 횟수 + 파일명 일치 가산점(1)
+                let tf: Vec<usize> = tokens
+                    .iter()
+                    .map(|t| {
+                        lower.matches(t.as_str()).count() + usize::from(name_lc.contains(t.as_str()))
+                    })
+                    .collect();
+                for (i, c) in tf.iter().enumerate() {
+                    if *c > 0 {
+                        df[i] += 1;
+                    }
+                }
+                if tf.iter().any(|c| *c > 0) && candidates.len() < MAX_RAG_CANDIDATES {
+                    candidates.push(Candidate {
+                        file_idx,
+                        text: chunk,
+                        tf,
+                        dl,
+                    });
+                }
+            }
+        }
+    }
+    if candidates.is_empty() || total_chunks == 0 {
+        return Vec::new();
+    }
+
+    let n = total_chunks as f64;
+    let avgdl = (total_len / n).max(1.0);
+    let (k1, b) = (1.2f64, 0.75f64);
+    let mut scored: Vec<(f64, Candidate)> = candidates
+        .into_iter()
+        .map(|c| {
+            let mut score = 0.0;
+            for (i, tf) in c.tf.iter().enumerate() {
+                if *tf == 0 {
+                    continue;
+                }
+                let dfi = df[i] as f64;
+                let idf = (1.0 + (n - dfi + 0.5) / (dfi + 0.5)).ln();
+                let tf = *tf as f64;
+                score += idf * (tf * (k1 + 1.0)) / (tf + k1 * (1.0 - b + b * c.dl / avgdl));
+            }
+            (score, c)
+        })
+        .collect();
+    scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+
+    let mut hits = Vec::new();
+    let mut used = 0usize;
+    for (score, c) in scored {
+        if hits.len() >= MAX_RAG_SNIPPETS || score <= 0.0 {
+            break;
+        }
+        let remaining = MAX_RAG_TOTAL_CHARS.saturating_sub(used);
+        if remaining < 40 {
+            break;
+        }
+        let snippet: String = c.text.trim().chars().take(remaining).collect();
+        used += snippet.chars().count();
+        let path = files[c.file_idx].clone();
+        let label = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        hits.push(KnowledgeHit {
+            file_path: path,
+            label,
+            snippet,
+            score,
+        });
+    }
+    hits
+}
+
+/// 로컬 파일을 첨부 항목으로 읽는다. (확장자 19+5종, 텍스트 ≤512KB·12,000자, 이미지 ≤10MB — V32)
+pub(crate) fn read_attachment_from_path(path: &Path) -> Result<ChatAttachment, String> {
+    if !path.is_file() {
+        return Err("E23:FILE_NOT_FOUND".into());
+    }
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "file".into());
+    let size = fs::metadata(path)
+        .map_err(|_| "E23:FILE_NOT_FOUND".to_string())?
+        .len();
+    let file_path = Some(path.to_string_lossy().to_string());
+
+    if TEXT_EXTENSIONS.contains(&ext.as_str()) {
+        if size > MAX_TEXT_FILE_BYTES {
+            return Err("E23:FILE_TOO_LARGE".into());
+        }
+        let bytes = fs::read(path).map_err(|_| "E23:FILE_READ_FAILED".to_string())?;
+        if bytes.iter().take(8192).any(|b| *b == 0) {
+            return Err("E23:UNSUPPORTED_FILE_TYPE".into());
+        }
+        let text = String::from_utf8_lossy(&bytes);
+        let text: String = text
+            .trim_start_matches('\u{FEFF}')
+            .chars()
+            .take(MAX_ATTACHMENT_TEXT_CHARS)
+            .collect();
+        return Ok(ChatAttachment {
+            kind: "text".into(),
+            name,
+            size_bytes: size,
+            text_content: Some(text),
+            image_base64: None,
+            file_path,
+        });
+    }
+    if IMAGE_EXTENSIONS.contains(&ext.as_str()) {
+        if size > MAX_IMAGE_FILE_BYTES {
+            return Err("E23:FILE_TOO_LARGE".into());
+        }
+        let bytes = fs::read(path).map_err(|_| "E23:FILE_READ_FAILED".to_string())?;
+        let mime = match ext.as_str() {
+            "jpg" | "jpeg" => "image/jpeg",
+            "webp" => "image/webp",
+            "gif" => "image/gif",
+            _ => "image/png",
+        };
+        return Ok(ChatAttachment {
+            kind: "image".into(),
+            name,
+            size_bytes: size,
+            text_content: None,
+            image_base64: Some(format!(
+                "data:{mime};base64,{}",
+                crate::preset::base64_encode(&bytes)
+            )),
+            file_path,
+        });
+    }
+    Err("E23:UNSUPPORTED_FILE_TYPE".into())
+}
+
+/// 말풍선 파일 첨부 읽기 (드래그&드롭 / 📎 버튼)
+#[tauri::command]
+pub async fn read_attachment_file(
+    app: AppHandle,
+    path: String,
+) -> Result<ChatAttachment, String> {
+    // N2: 오류 상세를 현재 UI 언어로 현지화
+    let result = read_attachment_file_impl(path).await;
+    localize_result(&app, result)
+}
+
+async fn read_attachment_file_impl(path: String) -> Result<ChatAttachment, String> {
+    let raw = path.trim().to_string();
+    tauri::async_runtime::spawn_blocking(move || {
+        let p = PathBuf::from(&raw);
+        let att = read_attachment_from_path(&p)?;
+        if let Ok(canonical) = fs::canonicalize(&p) {
+            let mut list = ATTACHMENT_ALLOWLIST.lock().unwrap_or_else(|e| e.into_inner());
+            if !list.contains(&canonical) {
+                list.push(canonical);
+                // 메모리 상한 (오래된 항목부터 제거)
+                if list.len() > 200 {
+                    list.remove(0);
+                }
+            }
+        }
+        Ok(att)
+    })
+    .await
+    .map_err(|e| format!("E23:FILE_READ_FAILED:{e}"))?
+}
+
+/// 출처 경로가 허용 범위(지식 폴더 하위 · 노트 파일 · 사용자가 직접 첨부한 파일)인지 검증한다. (Path Traversal 차단)
+/// `note_rules`는 (노트 폴더 정규 경로, 소문자 파일명 접두사) 목록이다.
+pub(crate) fn resolve_allowed_source(
+    raw: &str,
+    knowledge_roots: &[PathBuf],
+    allowed_files: &[PathBuf],
+    note_rules: &[(PathBuf, String)],
+) -> Result<PathBuf, String> {
+    const ERR: &str = "E23:PATH_NOT_ALLOWED";
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(ERR.into());
+    }
+    let candidate = Path::new(trimmed);
+    if !candidate.is_absolute()
+        || candidate
+            .components()
+            .any(|c| matches!(c, Component::ParentDir))
+    {
+        return Err(ERR.into());
+    }
+    // `\\.\` 장치 네임스페이스·`\\?\` 접두사·UNC(`\\server\share`) 입력은 정규화(canonicalize) 이전에 차단한다.
+    // (canonicalize가 원격 SMB 접속을 유발해 NTLM 해시가 유출되는 경로 방지)
+    // 단, 등록된 지식 폴더·허용 파일과 대소문자 무시로 접두 일치하는 UNC 경로는 허용한다.
+    if trimmed.starts_with("\\\\") || trimmed.starts_with("//") {
+        let lower = trimmed.replace('/', "\\").to_ascii_lowercase();
+        let is_device = lower.starts_with("\\\\.\\") || lower.starts_with("\\\\?\\");
+        let under_registered = knowledge_roots
+            .iter()
+            .chain(allowed_files.iter())
+            .map(|p| strip_verbatim_prefix(p).to_string_lossy().to_ascii_lowercase())
+            .any(|r| r.starts_with("\\\\") && lower.starts_with(&r));
+        if is_device || !under_registered {
+            return Err(ERR.into());
+        }
+    }
+    // 실행 가능 파일(.exe/.bat/.lnk/.url 등)이 OS 기본 앱으로 실행되지 않도록 텍스트·이미지 확장자만 허용 (V32)
+    let ext_ok = |p: &Path| {
+        p.extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+            .map(|e| TEXT_EXTENSIONS.contains(&e.as_str()) || IMAGE_EXTENSIONS.contains(&e.as_str()))
+            .unwrap_or(false)
+    };
+    if !ext_ok(candidate) {
+        return Err(ERR.into());
+    }
+    let canonical = fs::canonicalize(candidate).map_err(|_| ERR.to_string())?;
+    // 심볼릭 링크로 확장자가 바뀌는 경우까지 정규 경로 기준으로 재검사
+    if !canonical.is_file() || !ext_ok(&canonical) {
+        return Err(ERR.into());
+    }
+    for root in knowledge_roots {
+        if let Ok(root_c) = fs::canonicalize(root) {
+            if canonical.starts_with(&root_c) {
+                return Ok(canonical);
+            }
+        }
+    }
+    if allowed_files.iter().any(|f| f == &canonical) {
+        return Ok(canonical);
+    }
+    let file_name = canonical
+        .file_name()
+        .map(|n| n.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    for (dir, prefix) in note_rules {
+        if canonical.parent() == Some(dir.as_path())
+            && file_name.starts_with(prefix.as_str())
+            && file_name.ends_with(".md")
+        {
+            return Ok(canonical);
+        }
+    }
+    Err(ERR.into())
+}
+
+/// `\\?\C:\...` / `\\?\UNC\server\...` 형태의 verbatim 접두사를 일반 경로로 되돌린다.
+/// (ShellExecute 기반 기본 앱 중 verbatim 경로를 열지 못하는 앱이 있어 열기 직전에 정리)
+pub(crate) fn strip_verbatim_prefix(path: &Path) -> PathBuf {
+    let s = path.to_string_lossy();
+    if let Some(rest) = s.strip_prefix("\\\\?\\UNC\\") {
+        PathBuf::from(format!("\\\\{rest}"))
+    } else if let Some(rest) = s.strip_prefix("\\\\?\\") {
+        PathBuf::from(rest)
+    } else {
+        path.to_path_buf()
+    }
+}
+
+/// 출처 배지 클릭 시 안전 경로 검증 후 OS 기본 앱으로 연다.
+#[tauri::command]
+pub fn open_local_source(
+    app: AppHandle,
+    path: String,
+) -> Result<(), String> {
+    // N2: 오류 상세를 현재 UI 언어로 현지화
+    let result = open_local_source_impl(app.clone(), path);
+    localize_result(&app, result)
+}
+
+fn open_local_source_impl(app: AppHandle, path: String) -> Result<(), String> {
+    let ai = app.state::<SettingsState>().ai_settings();
+    let roots: Vec<PathBuf> = ai.knowledge_folders.iter().map(PathBuf::from).collect();
+    let mut note_rules = Vec::new();
+    if let Ok(base) = resolve_note_file_path(&app, None, &ai.note_file_path) {
+        let dir = base
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."));
+        if let Ok(dir_c) = fs::canonicalize(&dir) {
+            let stem = base
+                .file_stem()
+                .map(|s| s.to_string_lossy().to_lowercase())
+                .unwrap_or_else(|| "wobble_notes".into());
+            note_rules.push((dir_c, stem));
+        }
+    }
+    let allowed_files = ATTACHMENT_ALLOWLIST
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let target = resolve_allowed_source(&path, &roots, &allowed_files, &note_rules)?;
+    let target = strip_verbatim_prefix(&target);
+    app.opener()
+        .open_path(target.to_string_lossy().to_string(), None::<String>)
+        .map_err(|e| format!("E23:OPEN_FAILED:{e}"))
 }
 
 #[cfg(test)]
@@ -1949,5 +3780,383 @@ mod tests {
             apply_note_profile_suffix(base, Some("../dev!")),
             Path::new("C:\\Users\\demo\\Desktop\\Wobble_Notes_dev.md")
         );
+    }
+
+    #[test]
+    fn line_decoder_keeps_korean_utf8_split_across_chunks() {
+        let line = "data: {\"choices\":[{\"delta\":{\"content\":\"안녕하세요\"}}]}\n";
+        let bytes = line.as_bytes();
+        // '안'(3바이트) 중간에서 청크를 자른다
+        let split = line.find('안').unwrap() + 1;
+        let mut dec = LineDecoder::default();
+        assert!(dec.push(&bytes[..split]).is_empty());
+        let lines = dec.push(&bytes[split..]);
+        assert_eq!(lines.len(), 1);
+        assert!(!lines[0].contains('\u{FFFD}'));
+        assert_eq!(
+            parse_stream_line("openai", &lines[0]),
+            vec![StreamEvent::Delta("안녕하세요".into())]
+        );
+        // CRLF 및 개행 없는 마지막 줄
+        let mut dec2 = LineDecoder::default();
+        assert_eq!(dec2.push(b"a\r\nb"), vec!["a".to_string()]);
+        assert_eq!(dec2.finish(), Some("b".to_string()));
+        assert_eq!(dec2.finish(), None);
+    }
+
+    #[test]
+    fn stream_parsers_cover_five_providers() {
+        // Gemini SSE
+        let g = r#"data: {"candidates":[{"content":{"parts":[{"text":"표"},{"text":"입니다"}]}}]}"#;
+        assert_eq!(parse_stream_line("gemini", g), vec![StreamEvent::Delta("표입니다".into())]);
+        let g_block = r#"data: {"promptFeedback":{"blockReason":"SAFETY"}}"#;
+        assert!(matches!(&parse_stream_line("gemini", g_block)[0], StreamEvent::Error { code, .. } if code == "E18"));
+        let g_finish = r#"data: {"candidates":[{"finishReason":"SAFETY","content":{"parts":[{"text":"x"}]}}]}"#;
+        let ev = parse_stream_line("gemini", g_finish);
+        assert_eq!(ev[0], StreamEvent::Delta("x".into()));
+        assert!(matches!(&ev[1], StreamEvent::Error { code, .. } if code == "E18"));
+        let g_stop = r#"data: {"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"끝"}]}}]}"#;
+        assert_eq!(parse_stream_line("gemini", g_stop), vec![StreamEvent::Delta("끝".into())]);
+
+        // OpenAI / OpenAI 호환 SSE
+        for p in ["openai", "openai_compat"] {
+            assert_eq!(
+                parse_stream_line(p, r#"data: {"choices":[{"delta":{"content":"Hi"}}]}"#),
+                vec![StreamEvent::Delta("Hi".into())]
+            );
+            assert_eq!(parse_stream_line(p, "data: [DONE]"), vec![StreamEvent::Done]);
+            assert!(parse_stream_line(p, r#"data: {"choices":[{"delta":{"role":"assistant"}}]}"#).is_empty());
+            assert!(parse_stream_line(p, ": keep-alive").is_empty());
+        }
+
+        // Claude SSE
+        assert!(parse_stream_line("claude", "event: content_block_delta").is_empty());
+        assert_eq!(
+            parse_stream_line(
+                "claude",
+                r#"data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"클로드"}}"#
+            ),
+            vec![StreamEvent::Delta("클로드".into())]
+        );
+        assert_eq!(
+            parse_stream_line("claude", r#"data: {"type":"message_stop"}"#),
+            vec![StreamEvent::Done]
+        );
+        let c_err = parse_stream_line(
+            "claude",
+            r#"data: {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#,
+        );
+        assert!(matches!(&c_err[0], StreamEvent::Error { code, message } if code == "E16" && message.contains("Overloaded")));
+
+        // Ollama NDJSON
+        assert_eq!(
+            parse_stream_line("ollama", r#"{"message":{"role":"assistant","content":"올라마"},"done":false}"#),
+            vec![StreamEvent::Delta("올라마".into())]
+        );
+        assert_eq!(
+            parse_stream_line("ollama", r#"{"message":{"role":"assistant","content":""},"done":true}"#),
+            vec![StreamEvent::Done]
+        );
+        let o_err = parse_stream_line("ollama", r#"{"error":"model 'x' not found, try pulling it first"}"#);
+        assert!(matches!(&o_err[0], StreamEvent::Error { message, .. } if classify_ai_error("ollama", message) == "ollama_model_missing"));
+    }
+
+    #[test]
+    fn localize_error_detail_en_has_no_hangul_n2() {
+        let samples = [
+            "HTTP 응답 수신에 실패했습니다 (요청/응답 타임아웃, code=12002)",
+            "서버 연결에 실패했습니다: localhost:11434 (서버에 연결할 수 없음, code=12029)",
+            "WinHTTP 세션 초기화에 실패했습니다 (WinHTTP 오류, code=12157)",
+            "E16:AI 응답 본문이 비어 있습니다.",
+            "E18:Gemini 응답 본문이 비어 있습니다.",
+            "openai 응답 본문이 비어 있습니다.",
+            "전송할 내용이 비어 있습니다.",
+            "E22:WEBHOOK_REQUEST_FAILED:HTTP 요청 전송에 실패했습니다 (TLS/보안 연결 실패, code=12175)",
+            "노트 파일 열기 실패: 지정된 파일을 찾을 수 없습니다. (os error 2)",
+            "E16:화면 캡처 중 알 수 없는 오류",
+            "완전히 모르는 한국어 오류",
+            "요청이 취소되었습니다.",
+            "JSON 파싱 실패: expected value at line 1",
+        ];
+        for s in samples {
+            let en = localize_error_detail("en", s);
+            assert!(!en.chars().any(is_hangul), "en 결과에 한글 혼입: {s} → {en}");
+            assert!(!en.trim().is_empty(), "빈 결과: {s}");
+            // ko 모드는 원문 그대로 유지
+            assert_eq!(localize_error_detail("ko", s), s);
+        }
+        assert_eq!(
+            localize_error_detail("en", "HTTP 응답 수신에 실패했습니다 (요청/응답 타임아웃, code=12002)"),
+            "Failed to receive HTTP response (request/response timed out, code=12002)"
+        );
+        assert_eq!(localize_error_detail("en", "전송할 내용이 비어 있습니다."), "There is no content to send.");
+        assert_eq!(localize_error_detail("en", "E16:AI 응답 본문이 비어 있습니다."), "E16:AI response body is empty.");
+        assert_eq!(
+            localize_error_detail("en", "노트 파일 열기 실패: 지정된 파일을 찾을 수 없습니다. (os error 2)"),
+            "Failed to open note file: (os error 2)"
+        );
+        assert_eq!(localize_error_detail("en", "E16:화면 캡처 중 알 수 없는 오류"), "E16:Operation failed");
+        assert_eq!(localize_error_detail("en", "완전히 모르는 한국어 오류"), "Operation failed");
+        // 영문 원문은 그대로, 코드 추출·분류는 현지화 이후에도 유지
+        assert_eq!(localize_error_detail("en", "HTTP 401: invalid_api_key"), "HTTP 401: invalid_api_key");
+        let en = localize_error_detail("en", "HTTP 응답 수신에 실패했습니다 (TLS/보안 연결 실패, code=12175)");
+        assert_eq!(extract_winhttp_code(&en), Some(12175));
+    }
+
+    #[test]
+    fn classify_ai_error_maps_five_diagnosis_kinds() {
+        assert_eq!(
+            classify_ai_error("ollama", "서버에 연결할 수 없음 (서버에 연결할 수 없음, code=12029)"),
+            "ollama_unreachable"
+        );
+        assert_eq!(classify_ai_error("ollama", "HTTP 응답 수신에 실패했습니다 (요청/응답 타임아웃, code=12002)"), "ollama_unreachable");
+        assert_eq!(
+            classify_ai_error("ollama", "HTTP 404: {\"error\":\"model 'llama9' not found, try pulling it first\"}"),
+            "ollama_model_missing"
+        );
+        assert_eq!(classify_ai_error("gemini", "HTTP 400: API_KEY_INVALID"), "auth_failed");
+        assert_eq!(classify_ai_error("openai", "HTTP 401: invalid_api_key"), "auth_failed");
+        assert_eq!(classify_ai_error("claude", "HTTP 403: forbidden"), "auth_failed");
+        assert_eq!(classify_ai_error("gemini", "HTTP 429: RESOURCE_EXHAUSTED"), "rate_limit");
+        assert_eq!(classify_ai_error("openai", "insufficient_quota"), "rate_limit");
+        assert_eq!(
+            classify_ai_error("openai", "HTTP 응답 수신에 실패했습니다 (TLS/보안 연결 실패, code=12175)"),
+            "proxy_or_tls"
+        );
+        assert_eq!(classify_ai_error("openai_compat", "failed (WinHTTP 오류, code=12157)"), "proxy_or_tls");
+        assert_eq!(classify_ai_error("openai", "HTTP 500: internal"), "unknown");
+        // Ollama 이외 프로바이더의 404는 모델 미설치로 분류하지 않는다
+        assert_eq!(classify_ai_error("openai", "HTTP 404: not found"), "unknown");
+    }
+
+    #[test]
+    fn read_attachment_validates_extension_and_size_v32() {
+        let dir = std::env::temp_dir().join("wobble_test_attach_v05");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let ts = dir.join("main.ts");
+        fs::write(&ts, "const 인사 = '안녕';\n".repeat(2000)).unwrap();
+        let att = read_attachment_from_path(&ts).unwrap();
+        assert_eq!(att.kind, "text");
+        assert_eq!(att.name, "main.ts");
+        assert_eq!(att.text_content.as_ref().unwrap().chars().count(), MAX_ATTACHMENT_TEXT_CHARS);
+
+        let png = dir.join("shot.PNG");
+        fs::write(&png, [0x89u8, b'P', b'N', b'G']).unwrap();
+        let img = read_attachment_from_path(&png).unwrap();
+        assert_eq!(img.kind, "image");
+        assert!(img.image_base64.unwrap().starts_with("data:image/png;base64,"));
+
+        for ext in TEXT_EXTENSIONS {
+            let f = dir.join(format!("a.{ext}"));
+            fs::write(&f, "ok").unwrap();
+            assert!(read_attachment_from_path(&f).is_ok(), "{ext}");
+        }
+
+        let exe = dir.join("evil.exe");
+        fs::write(&exe, b"MZ").unwrap();
+        assert_eq!(read_attachment_from_path(&exe).unwrap_err(), "E23:UNSUPPORTED_FILE_TYPE");
+        let zip = dir.join("a.zip");
+        fs::write(&zip, b"PK").unwrap();
+        assert_eq!(read_attachment_from_path(&zip).unwrap_err(), "E23:UNSUPPORTED_FILE_TYPE");
+
+        let big = dir.join("big.log");
+        fs::write(&big, vec![b'a'; (MAX_TEXT_FILE_BYTES + 1) as usize]).unwrap();
+        assert_eq!(read_attachment_from_path(&big).unwrap_err(), "E23:FILE_TOO_LARGE");
+
+        let big_img = dir.join("big.jpg");
+        let f = File::create(&big_img).unwrap();
+        f.set_len(MAX_IMAGE_FILE_BYTES + 1).unwrap();
+        drop(f);
+        assert_eq!(read_attachment_from_path(&big_img).unwrap_err(), "E23:FILE_TOO_LARGE");
+
+        assert_eq!(
+            read_attachment_from_path(&dir.join("nope.md")).unwrap_err(),
+            "E23:FILE_NOT_FOUND"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn validate_attachments_enforces_free_pro_limits() {
+        let one = ChatAttachment {
+            kind: "text".into(),
+            name: "a.md".into(),
+            text_content: Some("x".repeat(20_000)),
+            ..Default::default()
+        };
+        assert_eq!(
+            validate_attachments(vec![one.clone(), one.clone()], false).unwrap_err(),
+            "E10:PRO_REQUIRED"
+        );
+        assert_eq!(
+            validate_attachments(vec![one.clone(); 4], true).unwrap_err(),
+            "E23:ATTACHMENTS_MAX_3"
+        );
+        let ok = validate_attachments(vec![one.clone(); 3], true).unwrap();
+        assert_eq!(ok[0].text_content.as_ref().unwrap().chars().count(), 12_000);
+        let bad_kind = ChatAttachment {
+            kind: "exe".into(),
+            ..Default::default()
+        };
+        assert!(validate_attachments(vec![bad_kind], true).unwrap_err().starts_with("E23:"));
+    }
+
+    #[test]
+    fn open_local_source_blocks_traversal_and_unregistered_paths() {
+        let base = std::env::temp_dir().join("wobble_test_source_v05");
+        let _ = fs::remove_dir_all(&base);
+        let kb = base.join("kb");
+        let outside = base.join("outside");
+        let notes = base.join("notes");
+        fs::create_dir_all(kb.join("sub")).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::create_dir_all(&notes).unwrap();
+        let inside_file = kb.join("sub").join("spec.md");
+        fs::write(&inside_file, "spec").unwrap();
+        let secret = outside.join("secret.txt");
+        fs::write(&secret, "secret").unwrap();
+        let note = notes.join("Wobble_Notes_work.md");
+        fs::write(&note, "note").unwrap();
+        let other_md = notes.join("diary.md");
+        fs::write(&other_md, "x").unwrap();
+
+        let roots = vec![kb.clone()];
+        let rules = vec![(fs::canonicalize(&notes).unwrap(), "wobble_notes".to_string())];
+        let ok = |p: &Path| resolve_allowed_source(&p.to_string_lossy(), &roots, &[], &rules);
+
+        assert!(ok(&inside_file).is_ok());
+        assert!(ok(&note).is_ok());
+        assert_eq!(ok(&secret).unwrap_err(), "E23:PATH_NOT_ALLOWED");
+        assert_eq!(ok(&other_md).unwrap_err(), "E23:PATH_NOT_ALLOWED");
+        // `..` 탈출 시도
+        let traversal = kb.join("..").join("outside").join("secret.txt");
+        assert_eq!(ok(&traversal).unwrap_err(), "E23:PATH_NOT_ALLOWED");
+        // 상대 경로 · 미존재 · 폴더 자체
+        assert!(resolve_allowed_source("secret.txt", &roots, &[], &rules).is_err());
+        assert!(ok(&kb.join("missing.md")).is_err());
+        assert!(ok(&kb).is_err());
+        // 사용자가 직접 첨부한 파일은 허용 목록으로 열 수 있다
+        let allowed = vec![fs::canonicalize(&secret).unwrap()];
+        assert!(resolve_allowed_source(&secret.to_string_lossy(), &roots, &allowed, &rules).is_ok());
+        // 지식 폴더 하위라도 실행 가능 확장자(.bat/.exe/.lnk)는 열지 않는다
+        let script = kb.join("run.bat");
+        fs::write(&script, "echo x").unwrap();
+        assert_eq!(ok(&script).unwrap_err(), "E23:PATH_NOT_ALLOWED");
+        // 장치 네임스페이스 · 미등록 UNC 경로는 canonicalize 이전에 차단
+        assert!(resolve_allowed_source(r"\\.\C:\x.md", &roots, &[], &rules).is_err());
+        assert!(resolve_allowed_source(r"\\attacker\share\x.md", &roots, &[], &rules).is_err());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn strip_verbatim_prefix_restores_plain_paths() {
+        assert_eq!(
+            strip_verbatim_prefix(Path::new(r"\\?\C:\docs\a.md")),
+            PathBuf::from(r"C:\docs\a.md")
+        );
+        assert_eq!(
+            strip_verbatim_prefix(Path::new(r"\\?\UNC\srv\share\a.md")),
+            PathBuf::from(r"\\srv\share\a.md")
+        );
+        assert_eq!(
+            strip_verbatim_prefix(Path::new(r"C:\docs\a.md")),
+            PathBuf::from(r"C:\docs\a.md")
+        );
+    }
+
+    #[test]
+    fn knowledge_bm25_search_ranks_and_cites_files() {
+        let base = std::env::temp_dir().join("wobble_test_kb_v05");
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join("docs")).unwrap();
+        fs::create_dir_all(base.join("node_modules").join("pkg")).unwrap();
+        fs::create_dir_all(base.join(".git")).unwrap();
+        fs::write(
+            base.join("docs").join("wobble_spec.md"),
+            "# Wobble 스펙\n스트리밍 타임아웃 기준은 첫 토큰 30초, 전체 120초이다.\n",
+        )
+        .unwrap();
+        fs::write(base.join("docs").join("lunch.txt"), "점심 메뉴는 김치찌개\n").unwrap();
+        fs::write(base.join("node_modules").join("pkg").join("x.md"), "타임아웃 타임아웃 타임아웃").unwrap();
+        fs::write(base.join(".git").join("y.md"), "타임아웃").unwrap();
+        fs::write(base.join("image.png"), "타임아웃").unwrap();
+
+        let files = collect_knowledge_files(&base);
+        assert_eq!(files.len(), 2);
+
+        let folders = vec![
+            base.to_string_lossy().to_string(),
+            base.join("does_not_exist").to_string_lossy().to_string(),
+        ];
+        let hits = search_knowledge_folders(&folders, "wobble_spec 타임아웃 기준 알려줘");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].label, "wobble_spec.md");
+        assert!(hits[0].snippet.contains("120초"));
+        let total: usize = hits.iter().map(|h| h.snippet.chars().count()).sum();
+        assert!(total <= MAX_RAG_TOTAL_CHARS);
+
+        // 토큰이 없거나 일치가 없으면 빈 결과
+        assert!(search_knowledge_folders(&folders, "?").is_empty());
+        assert!(search_knowledge_folders(&folders, "zzqqxx").is_empty());
+        assert_eq!(tokenize_query("Tauri 빌드 에러 a 가"), vec!["tauri", "빌드", "에러"]);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn provider_target_and_request_builder_for_openai_compat() {
+        let mut ai = AiSettings {
+            provider: "openai_compat".into(),
+            ..Default::default()
+        };
+        // URL 누락은 E21
+        assert_eq!(
+            ProviderTarget::from_settings(&ai).ensure_ready().unwrap_err(),
+            "E21:INVALID_ENDPOINT_URL"
+        );
+        ai.provider_configs.get_mut("openai_compat").unwrap().base_url =
+            "http://localhost:1234/v1/".into();
+        let t = ProviderTarget::from_settings(&ai);
+        assert!(t.ensure_ready().is_ok());
+        assert!(!t.is_remote());
+        let (url, headers, body) =
+            build_provider_request(&t, "sys", &[], "질문", &[], true).unwrap();
+        assert_eq!(url, "http://localhost:1234/v1/chat/completions");
+        // 키가 없으면 Authorization 헤더를 붙이지 않는다
+        assert!(headers.is_empty());
+        let v: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["stream"], json!(true));
+
+        // 클라우드 프로바이더 키 누락은 E14
+        let gem = AiSettings::default();
+        assert_eq!(
+            ProviderTarget::from_settings(&gem).ensure_ready().unwrap_err(),
+            "E14:API_KEY_MISSING"
+        );
+        // Gemini 스트리밍 URL은 SSE(alt=sse)
+        let mut gem2 = AiSettings::default();
+        gem2.provider_configs.get_mut("gemini").unwrap().api_key = "k".into();
+        let (gurl, _, _) = build_provider_request(
+            &ProviderTarget::from_settings(&gem2),
+            "s",
+            &[],
+            "u",
+            &[],
+            true,
+        )
+        .unwrap();
+        assert!(gurl.contains(":streamGenerateContent?alt=sse&key=k"));
+    }
+
+    #[test]
+    fn webhook_payload_and_close_handle_is_idempotent() {
+        assert!(build_webhook_payload("https://discord.com/api/webhooks/1/x", "hi").contains("\"content\""));
+        assert!(build_webhook_payload("https://hooks.slack.com/services/x", "hi").contains("\"text\""));
+        // 이미 0인 핸들은 닫지 않는다 (double-close 방지 swap 의미 확인)
+        let h = AtomicUsize::new(0);
+        close_request_handle(&h);
+        close_request_handle(&h);
+        assert_eq!(h.load(Ordering::SeqCst), 0);
     }
 }

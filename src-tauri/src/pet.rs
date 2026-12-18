@@ -18,7 +18,7 @@ const PET_LABEL: &str = "pet";
 const BUBBLE_LABEL: &str = "pet-bubble";
 /// 말풍선 창 논리 크기 (기본값 및 최소/최대 제한)
 const BUBBLE_LOGICAL_WIDTH: f64 = 400.0;
-const BUBBLE_LOGICAL_HEIGHT: f64 = 480.0;
+const BUBBLE_LOGICAL_HEIGHT: f64 = 520.0;
 const BUBBLE_MIN_WIDTH: f64 = 320.0;
 const BUBBLE_MAX_WIDTH: f64 = 900.0;
 const BUBBLE_MIN_HEIGHT: f64 = 360.0;

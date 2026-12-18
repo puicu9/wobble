@@ -97,8 +97,21 @@ export const DEFAULT_PET: PetSettings = {
   wellness_interval_min: 0,
 };
 
-/** AI 프로바이더 종류 */
-export type AiProvider = "gemini" | "openai" | "claude" | "ollama";
+/** AI 프로바이더 종류 (v0.5: 5종) */
+export type AiProvider = "gemini" | "openai" | "claude" | "ollama" | "openai_compat";
+
+/** 전역 클립보드 AX 단축키 실행 모드 */
+export type QuickClipboardAction = "attach" | "summarize" | "translate" | "explain_error";
+
+/** 연결 테스트 및 스트리밍 오류 원인별 진단 코드 */
+export type DiagnosisKind =
+  | "ok"
+  | "ollama_unreachable"
+  | "ollama_model_missing"
+  | "auth_failed"
+  | "proxy_or_tls"
+  | "rate_limit"
+  | "unknown";
 
 /** AI 펫 전문 역할 종류 */
 export type AiRole = "general" | "dev" | "writer" | "tutor" | "coach";
@@ -131,37 +144,119 @@ export interface UsageStats {
   completed_todos: number;
 }
 
-/** AI 펫 어시스턴트 설정값 (Rust AiSettings와 동일 구조) */
-export interface AiSettings {
-  provider: AiProvider;
-  api_key: string;
+/** UI 노출용 프로바이더 설정 (평문 api_key 미포함, V26/V31) */
+export interface ProviderConfigView {
+  has_api_key: boolean;
+  api_key_masked: string;
   model: string;
   base_url: string;
+}
+
+/** save_ai_settings / test_ai_connection / list_ai_models 입력용 프로바이더 업데이트 구조체 */
+export interface ProviderConfigUpdateInput {
+  api_key_update?: string | null;
+  clear_api_key?: boolean;
+  model: string;
+  base_url: string;
+}
+
+/** UI 반환 및 ai-settings-changed 이벤트 전용 AI 설정 뷰 (평문 키 완전 차단) */
+export interface AiSettingsView {
+  provider: AiProvider;
+  provider_configs: Record<AiProvider, ProviderConfigView>;
   bubble_shortcut: string;
   ghost_shortcut: string;
   ghost_opacity: number;
+  quick_clipboard_shortcut: string;
+  quick_clipboard_action: QuickClipboardAction;
   note_file_path: string;
   webhook_url: string;
   daily_briefing_time: string;
+  knowledge_folders: string[];
+  missing_knowledge_folders: string[];
+  save_chat_history: boolean;
   ai_role: AiRole | string;
   custom_skills: CustomSkill[];
 }
 
-/** AI 펫 어시스턴트 기본 설정값 */
-export const DEFAULT_AI: AiSettings = {
-  provider: "gemini",
-  api_key: "",
-  model: "",
-  base_url: "http://localhost:11434",
-  bubble_shortcut: "Ctrl+Alt+A",
-  ghost_shortcut: "Ctrl+Shift+G",
-  ghost_opacity: 36,
-  note_file_path: "",
-  webhook_url: "",
-  daily_briefing_time: "",
-  ai_role: "general",
-  custom_skills: [],
-};
+/** save_ai_settings / test_ai_connection / list_ai_models 입력 DTO */
+export interface AiSettingsUpdateInput {
+  provider: AiProvider;
+  provider_configs: Record<AiProvider, ProviderConfigUpdateInput>;
+  bubble_shortcut: string;
+  ghost_shortcut: string;
+  ghost_opacity: number;
+  quick_clipboard_shortcut: string;
+  quick_clipboard_action: QuickClipboardAction;
+  note_file_path: string;
+  webhook_url: string;
+  daily_briefing_time: string;
+  knowledge_folders: string[];
+  save_chat_history: boolean;
+  ai_role: AiRole | string;
+  custom_skills: CustomSkill[];
+}
+
+/** 참고 출처 배지 (F39) */
+export interface SourceCitation {
+  kind: "note" | "knowledge_file" | "attachment";
+  label: string;
+  file_path?: string | null;
+}
+
+/** 영구 대화 메시지 레코드 (F40) */
+export interface ChatMessageRecord {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  created_at: number;
+  target_title?: string | null;
+  ai_role?: AiRole | string | null;
+  provider?: AiProvider | string | null;
+  model?: string | null;
+  aborted?: boolean;
+  sources?: SourceCitation[];
+  attachment_names?: string[];
+}
+
+/** 영구 대화 세션 (F40) */
+export interface ChatSession {
+  id: string;
+  title: string;
+  created_at: number;
+  updated_at: number;
+  messages: ChatMessageRecord[];
+}
+
+/** chat_sessions.json 최상위 저장 구조 (F40) */
+export interface ChatSessionsStore {
+  version: number;
+  active_session_id: string | null;
+  sessions: ChatSession[];
+  /** P15: 비Pro 새 대화가 기존 Pro 20세션 보존을 위해 디스크 저장을 건너뛴 응답이면 true (응답 전용) */
+  skipped_save_non_destructive?: boolean;
+}
+
+/** 말풍선 첨부 항목 (ask_pet_ai_stream 입력 및 read_attachment_file 반환 공통) */
+export interface ChatAttachment {
+  kind: "text" | "image" | "clipboard";
+  name: string;
+  size_bytes: number;
+  text_content?: string | null;
+  image_base64?: string | null;
+  file_path?: string | null;
+}
+
+/** 연결 테스트 원인별 진단 결과 (F38) */
+export interface AiConnectionDiagnosis {
+  kind: DiagnosisKind;
+  ok: boolean;
+  provider: AiProvider | string;
+  model: string;
+  detail: string;
+  hint_key: string;
+  latency_ms: number;
+}
 
 /** AI 응답 페이로드 (Rust AiResponse와 동일 구조) */
 export interface AiResponse {
@@ -217,19 +312,58 @@ export type PetAiMode =
   | "pomodoro_coach"
   | "chat";
 
-/** AI 펫 질문 요청 파라미터 */
-export interface AskPetAiParams {
+/** AI 펫 스트리밍 질문 요청 파라미터 (F37, F39) */
+export interface AskPetAiStreamParams {
+  requestId: string;
   mode: PetAiMode | string;
   prompt?: string;
-  include_screen?: boolean;
-  include_notes?: boolean;
-  note_profile?: string;
-  use_clipboard?: boolean;
+  includeScreen?: boolean;
+  includeNotes?: boolean;
+  includeKnowledge?: boolean;
+  noteProfile?: string;
+  useClipboard?: boolean;
   imageBase64?: string;
   targetTitle?: string;
   history?: ChatTurn[];
-  ai_role?: AiRole | string;
-  custom_prompt?: string;
+  aiRole?: AiRole | string;
+  customPrompt?: string;
+  attachments?: ChatAttachment[];
+}
+
+/** AI 스트리밍 청크 이벤트 페이로드 */
+export interface AiStreamChunkPayload {
+  request_id: string;
+  delta: string;
+}
+
+/** AI 스트리밍 완료 이벤트 페이로드 */
+export interface AiStreamDonePayload {
+  request_id: string;
+  full_text: string;
+  provider: string;
+  model: string;
+  target_title: string | null;
+  sources: SourceCitation[];
+  aborted: boolean;
+}
+
+/** AI 스트리밍 오류 이벤트 페이로드 */
+export interface AiStreamErrorPayload {
+  request_id: string;
+  code: "E14" | "E15" | "E16" | "E18" | "E20" | "E21" | "E23" | string;
+  message: string;
+  diagnosis_kind: DiagnosisKind | null;
+}
+
+/** 전역 클립보드 AX 이벤트 페이로드 */
+export interface QuickClipboardAxPayload {
+  /** N3: 단조 증가 이벤트 id (리스너/버퍼 중복 처리 방지용) */
+  id: number;
+  /** 발생 시각 (UNIX ms) */
+  created_at_ms: number;
+  text: string;
+  action: QuickClipboardAction;
+  is_empty: boolean;
 }
 
 /** 앱 아이콘 종류 (Rust app_icon::ICONS와 동일) */
@@ -335,41 +469,103 @@ export function getthirdpartynotices(): Promise<string> {
   return invoke("get_third_party_notices");
 }
 
-/** 현재 저장된 AI 어시스턴트 설정 조회 */
-export function getaisettings(): Promise<AiSettings> {
+/** 현재 저장된 AI 어시스턴트 설정 조회 (평문 키 미포함 뷰) */
+export function getaisettings(): Promise<AiSettingsView> {
   return invoke("get_ai_settings");
 }
 
 /** AI 어시스턴트 설정 저장 */
-export function saveaisettings(ai: AiSettings): Promise<AiSettings> {
+export function saveaisettings(ai: AiSettingsUpdateInput): Promise<AiSettingsView> {
   return invoke("save_ai_settings", { ai });
 }
 
-/** AI 연결 테스트 실행 */
-export function testaiconnection(ai?: AiSettings): Promise<string> {
+/** AI 연결 테스트 실행 (5종 원인별 진단 반환) */
+export function testaiconnection(ai?: AiSettingsUpdateInput): Promise<AiConnectionDiagnosis> {
   return invoke("test_ai_connection", { ai });
 }
 
 /** 프로바이더에서 사용 가능한 모델 목록 조회 */
-export function listaimodels(ai?: AiSettings): Promise<AiModelOption[]> {
+export function listaimodels(ai?: AiSettingsUpdateInput): Promise<AiModelOption[]> {
   return invoke("list_ai_models", { ai });
 }
 
-/** 펫 AI 질문/액션 실행 */
-export function askpetai(params: AskPetAiParams): Promise<AiResponse> {
-  return invoke("ask_pet_ai", {
+/** 펫 AI 스트리밍 질문/액션 실행 */
+export function askpetaistream(params: AskPetAiStreamParams): Promise<void> {
+  return invoke("ask_pet_ai_stream", {
+    requestId: params.requestId,
     mode: params.mode,
     prompt: params.prompt,
-    includeScreen: params.include_screen,
-    includeNotes: params.include_notes,
-    noteProfile: params.note_profile,
-    useClipboard: params.use_clipboard,
+    includeScreen: params.includeScreen,
+    includeNotes: params.includeNotes,
+    includeKnowledge: params.includeKnowledge,
+    noteProfile: params.noteProfile,
+    useClipboard: params.useClipboard,
     imageBase64: params.imageBase64,
     targetTitle: params.targetTitle,
     history: params.history,
-    aiRole: params.ai_role,
-    customPrompt: params.custom_prompt,
+    aiRole: params.aiRole,
+    customPrompt: params.customPrompt,
+    attachments: params.attachments,
   });
+}
+
+/** 진행 중인 AI 스트리밍 취소 */
+export function cancelpetai(requestId: string): Promise<boolean> {
+  return invoke("cancel_pet_ai", { requestId });
+}
+
+/** 펫 AI 단발 질문/액션 실행 (포모도로 코칭 하위 호환용) */
+export function askpetai(params: {
+  mode: PetAiMode | string;
+  prompt?: string;
+}): Promise<AiResponse> {
+  return invoke("ask_pet_ai", {
+    mode: params.mode,
+    prompt: params.prompt,
+  });
+}
+
+/** 웹훅 URL 검증 및 테스트 메시지 1건 전송 */
+export function testwebhook(webhookUrl?: string): Promise<void> {
+  return invoke("test_webhook", { webhookUrl: webhookUrl || undefined });
+}
+
+/** 말풍선 첨부 파일 읽기 (V32 확장자·용량 검증) */
+export function readattachmentfile(path: string): Promise<ChatAttachment> {
+  return invoke("read_attachment_file", { path });
+}
+
+/** 로컬 출처 파일 OS 기본 앱으로 열기 (경로 탈출 검증) */
+export function openlocalsource(path: string): Promise<void> {
+  return invoke("open_local_source", { path });
+}
+
+/** N3: 리스너 등록 전에 발생해 아직 소비되지 않은 클립보드 AX 페이로드를 1회 꺼낸다 */
+export function takependingquickclipboardax(): Promise<QuickClipboardAxPayload | null> {
+  return invoke("take_pending_quick_clipboard_ax");
+}
+
+/** 저장된 다중 대화 세션 목록 조회 */
+export function listchatsessions(): Promise<ChatSessionsStore> {
+  return invoke("list_chat_sessions");
+}
+
+/** 대화 세션 저장 (Pro 20세션 FIFO / save_chat_history 토글 준수) */
+export function savechatsession(
+  session: ChatSession,
+  setActive?: boolean,
+): Promise<ChatSessionsStore> {
+  return invoke("save_chat_session", { session, setActive });
+}
+
+/** 대화 세션 삭제 */
+export function deletechatsession(sessionId: string): Promise<ChatSessionsStore> {
+  return invoke("delete_chat_session", { sessionId });
+}
+
+/** 저장된 대화 세션 전체 삭제 */
+export function clearchatsessions(): Promise<ChatSessionsStore> {
+  return invoke("clear_chat_sessions");
 }
 
 /** 오늘의 할 일 목록 조회 */

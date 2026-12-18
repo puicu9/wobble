@@ -211,8 +211,10 @@ fn run_loop(app: AppHandle) {
             wellness_elapsed_secs += 1;
             if wellness_elapsed_secs >= u64::from(interval_min) * 60 {
                 wellness_elapsed_secs = 0;
-                if !fullscreen::is_active() {
+                // 전체 화면·고스트 모드가 아니면 숨겨진 말풍선을 먼저 띄워 알림 누락을 막는다 (F40)
+                if !fullscreen::is_active() && !pet::get_ghost_mode() {
                     pet::apply_mood(PetMood::Stretch);
+                    let _ = pet::show_bubble_window(&app);
                     let _ = app.emit(
                         "pet-wellness-reminder",
                         json!({ "interval_min": interval_min }),
@@ -225,17 +227,20 @@ fn run_loop(app: AppHandle) {
         }
 
         // 자동 스케줄 AX 브리핑 알림 (지정된 HH:MM 도달 시 하루 1회 알림)
-        let briefing_time = app.state::<SettingsState>().ai_settings().daily_briefing_time;
-        if !briefing_time.is_empty() {
+        let briefing_time = settings_state.ai_settings().daily_briefing_time;
+        if is_pro && !briefing_time.is_empty() {
             let local_ts = crate::ai::format_local_timestamp();
             if let Some((date_part, time_part)) = local_ts.split_once(' ') {
                 if time_part.len() >= 5
                     && &time_part[..5] == briefing_time.as_str()
                     && last_briefing_date != date_part
                     && !fullscreen::is_active()
+                    && !pet::get_ghost_mode()
                 {
                     last_briefing_date = date_part.to_string();
                     pet::apply_mood(PetMood::Cheer);
+                    // 예약 브리핑 도달 시 숨겨진 말풍선 자동 표시 (F40)
+                    let _ = pet::show_bubble_window(&app);
                     let _ = app.emit(
                         "pet-daily-briefing-reminder",
                         json!({ "time": &time_part[..5], "date": date_part }),

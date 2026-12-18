@@ -1,6 +1,6 @@
-import { emit, listen } from "@tauri-apps/api/event";
-import { save } from "@tauri-apps/plugin-dialog";
-import { openUrl } from "@tauri-apps/plugin-opener";
+import { listen } from "@tauri-apps/api/event";
+import { open, save } from "@tauri-apps/plugin-dialog";
+import { openPath, openUrl } from "@tauri-apps/plugin-opener";
 import iconn2 from "../../src-tauri/icons/variants/n2-app128.png";
 import iconn2a from "../../src-tauri/icons/variants/n2a-app128.png";
 import iconn2b from "../../src-tauri/icons/variants/n2b-app128.png";
@@ -9,6 +9,7 @@ import { clearbanner, notify, notifypro, toast } from "../shared/feedback";
 import { t, type I18nKey } from "../shared/i18n";
 import {
   activatelicense,
+  clearchatsessions,
   deactivatelicense,
   getaisettings,
   getappicon,
@@ -19,21 +20,28 @@ import {
   getthirdpartynotices,
   getusagestats,
   listaimodels,
+  listchatsessions,
   saveaisettings,
   savepetsettings,
   setappicon,
   setlanguage,
   starttrial,
   testaiconnection,
+  testwebhook,
+  type AiConnectionDiagnosis,
   type AiModelOption,
   type AiProvider,
   type AiRole,
-  type AiSettings,
+  type AiSettingsUpdateInput,
+  type AiSettingsView,
   type AppIcon,
   type CustomSkill,
   type EntitlementInfo,
   type LanguageInfo,
   type LanguageSetting,
+  type ProviderConfigUpdateInput,
+  type ProviderConfigView,
+  type QuickClipboardAction,
   type UsageStats,
 } from "../shared/settings";
 
@@ -47,12 +55,27 @@ const APP_ICONS: { id: AppIcon; key: I18nKey; url: string }[] = [
   { id: "n2c", key: "icon_n2c", url: iconn2c },
 ];
 
+const AI_PROVIDERS: AiProvider[] = ["gemini", "openai", "claude", "ollama", "openai_compat"];
+
 const AI_DEFAULT_MODELS: Record<AiProvider, string> = {
   gemini: "gemini-2.5-flash",
   openai: "gpt-4o-mini",
   claude: "claude-3-5-haiku-latest",
   ollama: "llama3.2-vision",
+  openai_compat: "gpt-4o-mini",
 };
+
+const RISKY_SHORTCUTS = new Set(["alt+space", "ctrl+space", "alt+tab", "alt+f4"]);
+
+function defaultproviderconfigs(): Record<AiProvider, ProviderConfigView> {
+  return {
+    gemini: { has_api_key: false, api_key_masked: "", model: "", base_url: "" },
+    openai: { has_api_key: false, api_key_masked: "", model: "", base_url: "" },
+    claude: { has_api_key: false, api_key_masked: "", model: "", base_url: "" },
+    ollama: { has_api_key: false, api_key_masked: "", model: "", base_url: "http://localhost:11434" },
+    openai_compat: { has_api_key: false, api_key_masked: "", model: "", base_url: "" },
+  };
+}
 
 export interface ProPanelOptions {
   onlanguagechanged: (info: LanguageInfo) => void;
@@ -87,13 +110,35 @@ export function initpropanel(options: ProPanelOptions): ProPanelController {
   const icongridel = document.getElementById("app-icon-cards") as HTMLElement;
   const langinputs = document.querySelectorAll<HTMLInputElement>('input[name="app_language"]');
   const aiproviderinputs = document.querySelectorAll<HTMLInputElement>('input[name="ai_provider"]');
+  const providerdots = document.querySelectorAll<HTMLElement>("[data-provider-dot]");
   const aiapikeyrow = document.getElementById("ai-api-key-row") as HTMLElement;
+  const aidpapibadge = document.getElementById("ai-dpapi-badge") as HTMLElement;
   const aiapikeyinput = document.getElementById("ai-api-key") as HTMLInputElement;
   const aiapikeytoggle = document.getElementById("ai-api-key-toggle") as HTMLButtonElement;
+  const aikeyclearbtn = document.getElementById("ai-key-clear-btn") as HTMLButtonElement;
+  const aiollamakeynote = document.getElementById("ai-ollama-key-note") as HTMLElement;
   const aimodelselect = document.getElementById("ai-model-select") as HTMLSelectElement;
   const aimodelinput = document.getElementById("ai-model") as HTMLInputElement;
   const aibaseurlrow = document.getElementById("ai-base-url-row") as HTMLElement;
   const aibaseurlinput = document.getElementById("ai-base-url") as HTMLInputElement;
+  const urlpresetchips = document.querySelectorAll<HTMLButtonElement>("[data-url-preset]");
+  const aidiagcard = document.getElementById("ai-diag-card") as HTMLElement;
+  const aidiagtitle = document.getElementById("ai-diag-title") as HTMLElement;
+  const aidiagcode = document.getElementById("ai-diag-code") as HTMLElement;
+  const aidiaghint = document.getElementById("ai-diag-hint") as HTMLElement;
+  const aidiagdetail = document.getElementById("ai-diag-detail") as HTMLElement;
+
+  const aiknowledgecount = document.getElementById("ai-knowledge-count") as HTMLElement;
+  const aiknowledgelist = document.getElementById("ai-knowledge-list") as HTMLElement;
+  const aiknowledgeaddbtn = document.getElementById("ai-knowledge-add-btn") as HTMLButtonElement;
+
+  const aisavechathistory = document.getElementById("ai-save-chat-history") as HTMLInputElement;
+  const aisessionssummary = document.getElementById("ai-sessions-summary") as HTMLElement;
+  const aisessionsclearbtn = document.getElementById("ai-sessions-clear-btn") as HTMLButtonElement;
+  const aisessionsclearconfirm = document.getElementById("ai-sessions-clear-confirm") as HTMLElement;
+  const aisessionsclearconfirmbtn = document.getElementById("ai-sessions-clear-confirm-btn") as HTMLButtonElement;
+  const aisessionsclearcancelbtn = document.getElementById("ai-sessions-clear-cancel-btn") as HTMLButtonElement;
+
   const aibubbleshortcutinput = document.getElementById("ai-bubble-shortcut") as HTMLInputElement;
   const aighostshortcutinput = document.getElementById("ai-ghost-shortcut") as HTMLInputElement;
   const aighostopacityinput = document.getElementById("ai-ghost-opacity") as HTMLInputElement;
@@ -101,8 +146,14 @@ export function initpropanel(options: ProPanelOptions): ProPanelController {
   aighostopacityinput.addEventListener("input", () => {
     aighostopacityvalue.textContent = `${aighostopacityinput.value}%`;
   });
+  const aiquickclipshortcutinput = document.getElementById("ai-quick-clipboard-shortcut") as HTMLInputElement;
+  const aiquickclipactionselect = document.getElementById("ai-quick-clipboard-action") as HTMLSelectElement;
+  const shortcutconflictbanner = document.getElementById("shortcut-conflict-banner") as HTMLElement;
+  const btnshortcutapplysafe = document.getElementById("btn-shortcut-apply-safe") as HTMLButtonElement;
+
   const ainotefilepathinput = document.getElementById("ai-note-file-path") as HTMLInputElement;
   const aiwebhookurlinput = document.getElementById("ai-webhook-url") as HTMLInputElement;
+  const aiwebhooktestbtn = document.getElementById("ai-webhook-test-btn") as HTMLButtonElement;
   const aibriefingtimeinput = document.getElementById("ai-briefing-time") as HTMLInputElement;
   const ainotebrowsebtn = document.getElementById("ai-note-browse-btn") as HTMLButtonElement;
   const aitestbtn = document.getElementById("ai-test-btn") as HTMLButtonElement;
@@ -138,6 +189,28 @@ export function initpropanel(options: ProPanelOptions): ProPanelController {
   let storedicon: AppIcon = "n2a";
   let langsetting: LanguageSetting = "auto";
   let aiprovider: AiProvider = "gemini";
+  let providerConfigsView: Record<AiProvider, ProviderConfigView> = defaultproviderconfigs();
+  let apiKeyUpdates: Record<AiProvider, string> = {
+    gemini: "",
+    openai: "",
+    claude: "",
+    ollama: "",
+    openai_compat: "",
+  };
+  let clearApiKeys: Record<AiProvider, boolean> = {
+    gemini: false,
+    openai: false,
+    claude: false,
+    ollama: false,
+    openai_compat: false,
+  };
+  let knowledgeFolders: string[] = [];
+  let missingKnowledgeFolders: string[] = [];
+  let savedSessionCount = 0;
+  let savedBubbleShortcut = "Ctrl+Alt+A";
+  let savedGhostShortcut = "Ctrl+Shift+G";
+  let savedQuickClipShortcut = "Ctrl+Alt+Q";
+  let savedQuickClipAction: QuickClipboardAction = "attach";
   let airole: AiRole = "general";
   let customskills: CustomSkill[] = [];
   let savedwellnessmin = 0;
@@ -225,21 +298,136 @@ export function initpropanel(options: ProPanelOptions): ProPanelController {
     return valid;
   }
 
+  function renderknowledgefolders() {
+    aiknowledgecount.textContent = `${knowledgeFolders.length}/3`;
+    aiknowledgeaddbtn.disabled = knowledgeFolders.length >= 3;
+    aiknowledgelist.replaceChildren();
+
+    if (knowledgeFolders.length === 0) {
+      const empty = document.createElement("p");
+      empty.className = "form-note";
+      empty.textContent = t("knowledge_empty_note");
+      aiknowledgelist.append(empty);
+      return;
+    }
+
+    const missingSet = new Set(missingKnowledgeFolders);
+    knowledgeFolders.forEach((folder, idx) => {
+      const row = document.createElement("div");
+      row.className = "knowledge-row";
+
+      const pathEl = document.createElement("span");
+      pathEl.className = "knowledge-path mono";
+      pathEl.textContent = folder;
+      pathEl.title = folder;
+      row.append(pathEl);
+
+      if (missingSet.has(folder)) {
+        const missBadge = document.createElement("span");
+        missBadge.className = "knowledge-missing-badge";
+        missBadge.textContent = t("badge_path_missing");
+        row.append(missBadge);
+      }
+
+      const actions = document.createElement("div");
+      actions.className = "knowledge-row-actions";
+
+      const openBtn = document.createElement("button");
+      openBtn.type = "button";
+      openBtn.textContent = t("btn_open_folder");
+      openBtn.addEventListener("click", () => {
+        void openPath(folder).catch(() => {
+          notify("ai-knowledge", "warning", t("e23_title"), t("e23_desc"));
+        });
+      });
+
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.textContent = t("btn_delete");
+      delBtn.addEventListener("click", () => {
+        knowledgeFolders.splice(idx, 1);
+        clearbanner("ai-knowledge");
+        renderknowledgefolders();
+      });
+
+      actions.append(openBtn, delBtn);
+      row.append(actions);
+      aiknowledgelist.append(row);
+    });
+  }
+
+  function rendersessionssummary() {
+    aisessionssummary.textContent = t("sessions_summary", { count: savedSessionCount });
+  }
+
+  function checkriskyshortcuts() {
+    const vals = [
+      aibubbleshortcutinput.value.trim().toLowerCase(),
+      aighostshortcutinput.value.trim().toLowerCase(),
+      aiquickclipshortcutinput.value.trim().toLowerCase(),
+    ];
+    const risky = vals.some((v) => RISKY_SHORTCUTS.has(v));
+    shortcutconflictbanner.hidden = !risky;
+  }
+
+  function syncproviderdots() {
+    providerdots.forEach((dot) => {
+      const p = dot.dataset.providerDot as AiProvider | undefined;
+      if (!p) return;
+      const cfg = providerConfigsView[p];
+      const configured =
+        p === "ollama" || p === "openai_compat"
+          ? Boolean(cfg?.base_url?.trim())
+          : Boolean(cfg?.has_api_key && !clearApiKeys[p]) || Boolean(apiKeyUpdates[p]?.trim());
+      dot.hidden = !configured;
+    });
+  }
+
   function syncaifields() {
     aiproviderinputs.forEach((el) => {
       el.checked = el.value === aiprovider;
     });
     const isollama = aiprovider === "ollama";
+    const needsurl = aiprovider === "ollama" || aiprovider === "openai_compat";
     aiapikeyrow.hidden = isollama;
-    aibaseurlrow.hidden = !isollama;
-    aiapikeyinput.placeholder = t("ai_api_key_placeholder");
+    aiollamakeynote.hidden = !isollama;
+    aibaseurlrow.hidden = !needsurl;
+
+    const cfg = providerConfigsView[aiprovider];
+    const willClear = clearApiKeys[aiprovider];
+    const hasSavedKey = Boolean(cfg?.has_api_key) && !willClear;
+
+    aidpapibadge.dataset.saved = String(hasSavedKey);
+    aidpapibadge.textContent = hasSavedKey
+      ? `${t("dpapi_saved_badge")} · ${cfg.api_key_masked}`
+      : t("dpapi_empty_badge");
+    aikeyclearbtn.hidden = !hasSavedKey;
+
+    aiapikeyinput.value = apiKeyUpdates[aiprovider] ?? "";
+    aiapikeyinput.placeholder = hasSavedKey
+      ? t("ai_api_key_keep_placeholder")
+      : t("ai_api_key_placeholder");
+    aimodelinput.value = cfg?.model ?? "";
     aimodelinput.placeholder = t("ai_model_placeholder", { model: AI_DEFAULT_MODELS[aiprovider] });
-    aibaseurlinput.placeholder = t("ai_base_url_placeholder");
+    aibaseurlinput.value = cfg?.base_url || (isollama ? "http://localhost:11434" : "");
+    aibaseurlinput.placeholder = isollama ? t("ai_base_url_placeholder") : t("ai_compat_url_placeholder");
     ainotefilepathinput.placeholder = t("ai_note_file_placeholder");
+    aiwebhookurlinput.placeholder = t("ai_webhook_placeholder");
+    syncproviderdots();
+  }
+
+  function stashcurrentprovideredits() {
+    const prevCfg = providerConfigsView[aiprovider];
+    providerConfigsView[aiprovider] = {
+      ...prevCfg,
+      model: aimodelinput.value.trim(),
+      base_url: aibaseurlinput.value.trim(),
+    };
+    apiKeyUpdates[aiprovider] = aiapikeyinput.value.trim();
   }
 
   function clearmodelselect() {
-    aimodelselect.innerHTML = "";
+    aimodelselect.replaceChildren();
     aimodelselect.hidden = true;
   }
 
@@ -248,7 +436,7 @@ export function initpropanel(options: ProPanelOptions): ProPanelController {
       clearmodelselect();
       return;
     }
-    aimodelselect.innerHTML = "";
+    aimodelselect.replaceChildren();
     const placeholder = document.createElement("option");
     placeholder.value = "";
     placeholder.textContent = t("ai_model_select_placeholder", { count: models.length });
@@ -266,18 +454,71 @@ export function initpropanel(options: ProPanelOptions): ProPanelController {
     aimodelselect.hidden = false;
   }
 
-  function readaisettings(): AiSettings {
+  function renderdiagcard(diag: AiConnectionDiagnosis) {
+    aidiagcard.hidden = false;
+    aidiagcard.dataset.ok = String(diag.ok);
+    aidiagcard.dataset.kind = diag.kind;
+    aidiagcard.setAttribute("role", diag.ok ? "status" : "alert");
+
+    const titleKeyMap: Record<string, I18nKey> = {
+      ok: "diag_title_ok",
+      ollama_unreachable: "diag_title_ollama_unreachable",
+      ollama_model_missing: "diag_title_ollama_model_missing",
+      auth_failed: "diag_title_auth_failed",
+      proxy_or_tls: "diag_title_proxy_or_tls",
+      rate_limit: "diag_title_rate_limit",
+      unknown: "diag_title_unknown",
+    };
+    const hintKeyMap: Record<string, I18nKey> = {
+      ok: "diag_hint_ok",
+      ollama_unreachable: "diag_hint_ollama_unreachable",
+      ollama_model_missing: "diag_hint_ollama_model_missing",
+      auth_failed: "diag_hint_auth_failed",
+      proxy_or_tls: "diag_hint_proxy_or_tls",
+      rate_limit: "diag_hint_rate_limit",
+      unknown: "diag_hint_unknown",
+    };
+
+    const tKey = titleKeyMap[diag.kind] ?? "diag_title_unknown";
+    const hKey = hintKeyMap[diag.kind] ?? "diag_hint_unknown";
+    aidiagtitle.textContent = `${t(tKey)} (${t("diag_latency", { ms: diag.latency_ms })})`;
+    aidiagcode.textContent = diag.kind;
+    aidiaghint.textContent = t(hKey, { model: diag.model || AI_DEFAULT_MODELS[aiprovider] });
+    if (diag.detail?.trim()) {
+      aidiagdetail.textContent = diag.detail;
+      aidiagdetail.hidden = false;
+    } else {
+      aidiagdetail.hidden = true;
+    }
+  }
+
+  function readaisettings(): AiSettingsUpdateInput {
+    stashcurrentprovideredits();
+    const configs = {} as Record<AiProvider, ProviderConfigUpdateInput>;
+    for (const p of AI_PROVIDERS) {
+      const slot = providerConfigsView[p];
+      const keyUpdate = apiKeyUpdates[p]?.trim() || "";
+      configs[p] = {
+        api_key_update: keyUpdate ? keyUpdate : null,
+        clear_api_key: Boolean(clearApiKeys[p]),
+        model: slot?.model ?? "",
+        base_url: slot?.base_url || (p === "ollama" ? "http://localhost:11434" : ""),
+      };
+    }
+
     return {
       provider: aiprovider,
-      api_key: aiapikeyinput.value.trim(),
-      model: aimodelinput.value.trim(),
-      base_url: aibaseurlinput.value.trim() || "http://localhost:11434",
+      provider_configs: configs,
       bubble_shortcut: aibubbleshortcutinput.value.trim(),
       ghost_shortcut: aighostshortcutinput.value.trim(),
       ghost_opacity: Number(aighostopacityinput.value) || 36,
+      quick_clipboard_shortcut: aiquickclipshortcutinput.value.trim(),
+      quick_clipboard_action: (aiquickclipactionselect.value as QuickClipboardAction) || "attach",
       note_file_path: ainotefilepathinput.value.trim(),
       webhook_url: aiwebhookurlinput.value.trim(),
       daily_briefing_time: aibriefingtimeinput.value.trim(),
+      knowledge_folders: [...knowledgeFolders],
+      save_chat_history: aisavechathistory.checked,
       ai_role: airole,
       custom_skills: customskills.map((s, idx) => ({
         id: s.id || `skill_${idx + 1}`,
@@ -287,19 +528,43 @@ export function initpropanel(options: ProPanelOptions): ProPanelController {
     };
   }
 
-  function fillaisettings(ai: AiSettings) {
-    aiprovider = ai.provider;
-    aiapikeyinput.value = ai.api_key;
-    aimodelinput.value = ai.model;
-    aibaseurlinput.value = ai.base_url || "http://localhost:11434";
-    aibubbleshortcutinput.value = ai.bubble_shortcut ?? "Ctrl+Alt+A";
-    aighostshortcutinput.value = ai.ghost_shortcut ?? "Ctrl+Shift+G";
+  function fillaisettings(ai: AiSettingsView) {
+    aiprovider = (AI_PROVIDERS.includes(ai.provider) ? ai.provider : "gemini") as AiProvider;
+    const baseConfigs = defaultproviderconfigs();
+    for (const p of AI_PROVIDERS) {
+      if (ai.provider_configs?.[p]) {
+        baseConfigs[p] = { ...ai.provider_configs[p] };
+      }
+      apiKeyUpdates[p] = "";
+      clearApiKeys[p] = false;
+    }
+    providerConfigsView = baseConfigs;
+
+    savedBubbleShortcut = ai.bubble_shortcut ?? "Ctrl+Alt+A";
+    savedGhostShortcut = ai.ghost_shortcut ?? "Ctrl+Shift+G";
+    savedQuickClipShortcut = ai.quick_clipboard_shortcut ?? "Ctrl+Alt+Q";
+    savedQuickClipAction = ai.quick_clipboard_action ?? "attach";
+
+    aibubbleshortcutinput.value = savedBubbleShortcut;
+    aighostshortcutinput.value = savedGhostShortcut;
     const ghostOp = String(ai.ghost_opacity ?? 36);
     aighostopacityinput.value = ghostOp;
     aighostopacityvalue.textContent = `${ghostOp}%`;
+    aiquickclipshortcutinput.value = savedQuickClipShortcut;
+    aiquickclipactionselect.value = savedQuickClipAction;
+    checkriskyshortcuts();
+
     ainotefilepathinput.value = ai.note_file_path ?? "";
     aiwebhookurlinput.value = ai.webhook_url ?? "";
     aibriefingtimeinput.value = ai.daily_briefing_time ?? "";
+
+    knowledgeFolders = Array.isArray(ai.knowledge_folders) ? [...ai.knowledge_folders] : [];
+    missingKnowledgeFolders = Array.isArray(ai.missing_knowledge_folders)
+      ? [...ai.missing_knowledge_folders]
+      : [];
+    renderknowledgefolders();
+
+    aisavechathistory.checked = ai.save_chat_history ?? true;
     airole = (ai.ai_role as AiRole) || "general";
     airoleinputs.forEach((el) => {
       el.checked = el.value === airole;
@@ -310,11 +575,33 @@ export function initpropanel(options: ProPanelOptions): ProPanelController {
   }
 
   function rendericons() {
-    icongridel.innerHTML = APP_ICONS.map(({ id, key, url }) => {
+    icongridel.replaceChildren();
+    for (const { id, key, url } of APP_ICONS) {
       const name = t(key);
-      const checked = storedicon === id ? "checked" : "";
-      return `<label class="option-card" title="${name}"><input type="radio" name="app_icon" value="${id}" ${checked} /><span class="thumb"><img src="${url}" alt="" draggable="false" /></span><span>${name}</span></label>`;
-    }).join("");
+      const label = document.createElement("label");
+      label.className = "option-card";
+      label.title = name;
+
+      const radio = document.createElement("input");
+      radio.type = "radio";
+      radio.name = "app_icon";
+      radio.value = id;
+      radio.checked = storedicon === id;
+
+      const thumb = document.createElement("span");
+      thumb.className = "thumb";
+      const img = document.createElement("img");
+      img.src = url;
+      img.alt = "";
+      img.draggable = false;
+      thumb.append(img);
+
+      const text = document.createElement("span");
+      text.textContent = name;
+
+      label.append(radio, thumb, text);
+      icongridel.append(label);
+    }
   }
 
   function renderentitlement() {
@@ -508,11 +795,45 @@ export function initpropanel(options: ProPanelOptions): ProPanelController {
   aiproviderinputs.forEach((input) => {
     input.addEventListener("change", () => {
       if (!input.checked) return;
+      stashcurrentprovideredits();
       aiprovider = input.value as AiProvider;
       aistatusel.textContent = "";
       delete aistatusel.dataset.tone;
+      aidiagcard.hidden = true;
+      aibaseurlinput.removeAttribute("aria-invalid");
+      clearbanner("ai-provider");
       clearmodelselect();
       syncaifields();
+    });
+  });
+
+  aikeyclearbtn.addEventListener("click", () => {
+    clearApiKeys[aiprovider] = true;
+    apiKeyUpdates[aiprovider] = "";
+    aiapikeyinput.value = "";
+    syncaifields();
+  });
+
+  aiapikeyinput.addEventListener("input", () => {
+    apiKeyUpdates[aiprovider] = aiapikeyinput.value.trim();
+    if (apiKeyUpdates[aiprovider]) {
+      clearApiKeys[aiprovider] = false;
+    }
+    syncproviderdots();
+  });
+
+  aibaseurlinput.addEventListener("input", () => {
+    aibaseurlinput.removeAttribute("aria-invalid");
+    clearbanner("ai-provider");
+  });
+
+  urlpresetchips.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const preset = btn.dataset.urlPreset ?? "";
+      if (!preset) return;
+      aibaseurlinput.value = preset;
+      aibaseurlinput.removeAttribute("aria-invalid");
+      clearbanner("ai-provider");
     });
   });
 
@@ -531,6 +852,113 @@ export function initpropanel(options: ProPanelOptions): ProPanelController {
 
   aiapikeytoggle.addEventListener("click", () => {
     aiapikeyinput.type = aiapikeyinput.type === "password" ? "text" : "password";
+  });
+
+  aiknowledgeaddbtn.addEventListener("click", async () => {
+    if (knowledgeFolders.length >= 3) {
+      notify("ai-knowledge", "warning", t("e19_title"), t("e19_knowledge_max"));
+      return;
+    }
+    if (!entitlement.is_pro) {
+      notifypro("ai-knowledge", {
+        canTrial: entitlement.trial_started_at === 0,
+        onStartTrial: () => void runstarttrial(),
+        onOpenPro: options.onopenpro,
+      });
+      return;
+    }
+    try {
+      const picked = await open({ directory: true, multiple: false });
+      if (!picked || typeof picked !== "string") return;
+      if (!knowledgeFolders.includes(picked)) {
+        knowledgeFolders.push(picked);
+        clearbanner("ai-knowledge");
+        renderknowledgefolders();
+      }
+    } catch (error) {
+      console.error("지식 폴더 선택 실패:", error);
+    }
+  });
+
+  aisessionsclearbtn.addEventListener("click", () => {
+    aisessionsclearconfirm.hidden = false;
+  });
+
+  aisessionsclearcancelbtn.addEventListener("click", () => {
+    aisessionsclearconfirm.hidden = true;
+  });
+
+  aisessionsclearconfirmbtn.addEventListener("click", async () => {
+    aisessionsclearconfirmbtn.disabled = true;
+    try {
+      const store = await clearchatsessions();
+      savedSessionCount = store.sessions.length;
+      rendersessionssummary();
+      aisessionsclearconfirm.hidden = true;
+      toast("success", t("sessions_cleared_toast"));
+    } catch (error) {
+      console.error("세션 전체 삭제 실패:", error);
+    } finally {
+      aisessionsclearconfirmbtn.disabled = false;
+    }
+  });
+
+  [aibubbleshortcutinput, aighostshortcutinput, aiquickclipshortcutinput].forEach((inputEl) => {
+    inputEl.addEventListener("input", () => {
+      inputEl.removeAttribute("aria-invalid");
+      clearbanner("ai-shortcuts");
+      checkriskyshortcuts();
+    });
+  });
+
+  btnshortcutapplysafe.addEventListener("click", () => {
+    aiquickclipshortcutinput.value = "Ctrl+Alt+Q";
+    aiquickclipshortcutinput.removeAttribute("aria-invalid");
+    checkriskyshortcuts();
+  });
+
+  aiquickclipactionselect.addEventListener("change", () => {
+    const val = aiquickclipactionselect.value as QuickClipboardAction;
+    if (val !== "attach" && !entitlement.is_pro) {
+      aiquickclipactionselect.value = savedQuickClipAction;
+      notifypro("ai-shortcuts", {
+        canTrial: entitlement.trial_started_at === 0,
+        onStartTrial: () => void runstarttrial(),
+        onOpenPro: options.onopenpro,
+      });
+    }
+  });
+
+  aiwebhookurlinput.addEventListener("input", () => {
+    aiwebhookurlinput.removeAttribute("aria-invalid");
+    clearbanner("ai-webhook");
+  });
+
+  aiwebhooktestbtn.addEventListener("click", async () => {
+    const url = aiwebhookurlinput.value.trim();
+    aiwebhooktestbtn.disabled = true;
+    clearbanner("ai-webhook");
+    aiwebhookurlinput.removeAttribute("aria-invalid");
+    try {
+      await testwebhook(url);
+      toast("success", t("s9_webhook_sent"));
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      // 비Pro 웹훅 전송은 E10 (V33) — URL 오류(E22)와 구분해 Pro 안내를 표시
+      if (msg.startsWith("E10:") || msg.startsWith("PRO_REQUIRED:")) {
+        notifypro("ai-webhook", {
+          canTrial: entitlement.trial_started_at === 0,
+          onStartTrial: () => void runstarttrial(),
+          onOpenPro: options.onopenpro,
+        });
+        return;
+      }
+      const detail = msg.startsWith("E22:") ? msg.slice(4).trim() : msg;
+      aiwebhookurlinput.setAttribute("aria-invalid", "true");
+      notify("ai-webhook", "warning", t("e22_title"), t("e22_desc", { detail }));
+    } finally {
+      aiwebhooktestbtn.disabled = false;
+    }
   });
 
   ainotebrowsebtn.addEventListener("click", async () => {
@@ -552,27 +980,42 @@ export function initpropanel(options: ProPanelOptions): ProPanelController {
     aitestbtn.disabled = true;
     aistatusel.textContent = t("ai_test_testing");
     delete aistatusel.dataset.tone;
+    aidiagcard.hidden = true;
+    clearbanner("ai-provider");
+    aibaseurlinput.removeAttribute("aria-invalid");
     let loadedcount = 0;
     try {
       const models = await listaimodels(current);
       loadedcount = models.length;
       fillmodelselect(models);
+    } catch {
+      // 모델 목록 조회 실패는 아래 연결 진단에서 상세 원인 표시
+    }
 
-      const result = await testaiconnection(readaisettings());
-      aistatusel.dataset.tone = "success";
-      aistatusel.textContent =
-        loadedcount > 0
-          ? t("ai_models_loaded_ok", { count: loadedcount, result })
-          : t("ai_test_ok", { result });
+    try {
+      const diag = await testaiconnection(readaisettings());
+      renderdiagcard(diag);
+      if (diag.ok) {
+        aistatusel.dataset.tone = "success";
+        aistatusel.textContent =
+          loadedcount > 0
+            ? t("ai_models_loaded_ok", { count: loadedcount, result: diag.detail || diag.model })
+            : t("ai_test_ok", { result: diag.detail || diag.model });
+      } else {
+        aistatusel.dataset.tone = "danger";
+        aistatusel.textContent = diag.detail || t("e16_title");
+      }
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
-      const detail = msg.startsWith("E16:") ? msg.slice(4).trim() : msg;
       aistatusel.dataset.tone = "danger";
       if (msg.startsWith("E14:")) {
         aistatusel.textContent = t("e14_title");
-      } else if (loadedcount > 0) {
-        aistatusel.textContent = t("ai_models_loaded_warn", { count: loadedcount, detail });
+      } else if (msg.startsWith("E21:")) {
+        aibaseurlinput.setAttribute("aria-invalid", "true");
+        notify("ai-provider", "warning", t("e21_title"), t("e21_desc"));
+        aistatusel.textContent = t("e21_title");
       } else {
+        const detail = msg.startsWith("E16:") ? msg.slice(4).trim() : msg;
         aistatusel.textContent = t("e16_desc", { detail });
       }
     } finally {
@@ -584,11 +1027,16 @@ export function initpropanel(options: ProPanelOptions): ProPanelController {
     if (!validatecustomskills()) return;
     aisavebtn.disabled = true;
     aiskillssavebtn.disabled = true;
+    clearbanner("ai-provider");
+    clearbanner("ai-knowledge");
+    clearbanner("ai-shortcuts");
+    clearbanner("ai-webhook");
     clearbanner("ai-skills");
+    aibaseurlinput.removeAttribute("aria-invalid");
+    aiwebhookurlinput.removeAttribute("aria-invalid");
     try {
       const saved = await saveaisettings(readaisettings());
       fillaisettings(saved);
-      void emit("ai-settings-changed", saved);
       toast("success", t("ai_saved"));
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
@@ -598,6 +1046,28 @@ export function initpropanel(options: ProPanelOptions): ProPanelController {
           onStartTrial: () => void runstarttrial(),
           onOpenPro: options.onopenpro,
         });
+      } else if (msg.startsWith("E21:")) {
+        aibaseurlinput.setAttribute("aria-invalid", "true");
+        notify("ai-provider", "warning", t("e21_title"), t("e21_desc"));
+      } else if (msg.startsWith("E22:")) {
+        aiwebhookurlinput.setAttribute("aria-invalid", "true");
+        notify("ai-webhook", "warning", t("e22_title"), t("e22_desc", { detail: msg.slice(4).trim() }));
+      } else if (msg.startsWith("E23:")) {
+        notify("ai-knowledge", "warning", t("e23_title"), t("e23_desc"));
+      } else if (msg.startsWith("E19:SHORTCUT_CONFLICT")) {
+        aibubbleshortcutinput.value = savedBubbleShortcut;
+        aighostshortcutinput.value = savedGhostShortcut;
+        aiquickclipshortcutinput.value = savedQuickClipShortcut;
+        aiquickclipshortcutinput.setAttribute("aria-invalid", "true");
+        notify("ai-shortcuts", "warning", t("e19_title"), t("e19_shortcut_conflict"));
+      } else if (msg.startsWith("E19:SHORTCUT_RESERVED")) {
+        aibubbleshortcutinput.value = savedBubbleShortcut;
+        aighostshortcutinput.value = savedGhostShortcut;
+        aiquickclipshortcutinput.value = savedQuickClipShortcut;
+        aiquickclipshortcutinput.setAttribute("aria-invalid", "true");
+        notify("ai-shortcuts", "warning", t("e19_title"), t("e19_shortcut_reserved"));
+      } else if (msg.startsWith("E19:KNOWLEDGE_MAX_3")) {
+        notify("ai-knowledge", "warning", t("e19_title"), t("e19_knowledge_max"));
       } else if (msg.startsWith("E19:")) {
         notify("ai-skills", "warning", t("e19_title"), t("e19_skill_empty"));
       } else {
@@ -699,6 +1169,14 @@ export function initpropanel(options: ProPanelOptions): ProPanelController {
   noticesclosebtn.addEventListener("click", () => noticesdialog.close());
 
   void getaisettings().then(fillaisettings);
+  void listchatsessions()
+    .then((store) => {
+      savedSessionCount = store.sessions.length;
+      rendersessionssummary();
+    })
+    .catch(() => {
+      rendersessionssummary();
+    });
   void getpetsettings().then((pet) => syncwellnessradios(pet.wellness_interval_min ?? 0));
   void getusagestats().then((stats) => {
     usagestats = stats;
@@ -742,6 +1220,8 @@ export function initpropanel(options: ProPanelOptions): ProPanelController {
       renderentitlement();
       renderusagestats();
       renderskillslots();
+      renderknowledgefolders();
+      rendersessionssummary();
       syncaifields();
     },
   };

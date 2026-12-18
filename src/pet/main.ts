@@ -9,7 +9,7 @@ import {
   readdroppedfileforpet,
   showpetbubble,
   togglepetbubble,
-  type AiSettings,
+  type AiSettingsView,
   type DroppedPetPayload,
   type PetSettings,
   type PomodoroSnapshot,
@@ -80,7 +80,7 @@ void getghostmode()
   })
   .catch(() => {});
 
-function applyghostopacity(ai: AiSettings): void {
+function applyghostopacity(ai: AiSettingsView): void {
   const op = Math.max(15, Math.min(80, ai.ghost_opacity ?? 36)) / 100;
   petel.style.setProperty("--ghost-opacity", String(op));
 }
@@ -209,7 +209,7 @@ Promise.all([
   listen<boolean>("ghost-mode-changed", (event) => {
     petel.dataset.ghost = String(event.payload);
   }),
-  listen<AiSettings>("ai-settings-changed", (event) => {
+  listen<AiSettingsView>("ai-settings-changed", (event) => {
     applyghostopacity(event.payload);
   }),
   // 위치는 Rust가 창을 옮기고, 화면은 상태에 맞는 애니메이션만 바꾼다

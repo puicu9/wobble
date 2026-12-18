@@ -1,5 +1,6 @@
 mod ai;
 mod app_icon;
+mod chat_sessions;
 mod clipboard_util;
 mod dpapi;
 mod ed25519;
@@ -31,12 +32,134 @@ struct InstanceGuardState(Mutex<Option<single_instance::SingleInstanceGuard>>);
 static REGISTERED_BUBBLE_SHORTCUT: Mutex<Option<String>> = Mutex::new(None);
 /// 현재 등록된 고스트 모드 전역 단축키 (동적 재등록·해제용)
 static REGISTERED_GHOST_SHORTCUT: Mutex<Option<String>> = Mutex::new(None);
+/// 현재 등록된 전역 클립보드 AX 단축키 (동적 재등록·해제용)
+static REGISTERED_QUICK_CLIPBOARD_SHORTCUT: Mutex<Option<String>> = Mutex::new(None);
+
+/// `quick-clipboard-ax` 이벤트 페이로드 (N3: 리스너 등록 전 유실 대비 id 포함)
+#[derive(Debug, Clone, serde::Serialize, PartialEq)]
+pub struct QuickClipboardAxPayload {
+    /// 단조 증가 이벤트 id (프론트 dedup 키)
+    pub id: u64,
+    /// 발생 시각 (UNIX ms) — 오래된 버퍼 재실행 방지
+    pub created_at_ms: u64,
+    pub text: String,
+    pub action: String,
+    pub is_empty: bool,
+}
+
+/// N3: 최초 부팅 직후 말풍선 리스너가 아직 없을 때 첫 이벤트가 유실되지 않도록 마지막 1건을 보관한다.
+#[derive(Default)]
+pub struct PendingQuickClipboardAx(Mutex<Option<QuickClipboardAxPayload>>);
+
+impl PendingQuickClipboardAx {
+    /// 새 페이로드로 슬롯을 덮어쓴다. (1슬롯 — 최신 1건만 유지)
+    fn store(&self, payload: QuickClipboardAxPayload) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(payload);
+    }
+
+    /// 보관된 페이로드를 1회 소비한다. (이후 None)
+    fn take(&self) -> Option<QuickClipboardAxPayload> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+
+    /// 1회 소비하되 `max_age_ms`보다 오래된 페이로드는 버린다. (창 재로드 시 오래된 단축키 재실행 방지)
+    fn take_fresh(&self, now_ms: u64, max_age_ms: u64) -> Option<QuickClipboardAxPayload> {
+        self.take()
+            .filter(|p| now_ms.saturating_sub(p.created_at_ms) <= max_age_ms)
+    }
+}
+
+/// 버퍼 페이로드 유효 시간 (말풍선 창 최초 로드 대기 상한)
+const QUICK_CLIPBOARD_AX_MAX_AGE_MS: u64 = 15_000;
+
+fn now_unix_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// 클립보드 AX 이벤트 id 발급기
+static QUICK_CLIPBOARD_AX_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// 리스너 등록 직후 1회 호출: 아직 소비되지 않은 클립보드 AX 페이로드를 꺼낸다. (N3)
+#[tauri::command]
+fn take_pending_quick_clipboard_ax(
+    pending: tauri::State<'_, PendingQuickClipboardAx>,
+) -> Option<QuickClipboardAxPayload> {
+    pending.take_fresh(now_unix_ms(), QUICK_CLIPBOARD_AX_MAX_AGE_MS)
+}
+
+/// 클립보드 AX 단축키 발동 처리: 말풍선을 열고 클립보드 내용을 `quick-clipboard-ax` 이벤트로 전달한다. (F41)
+fn handle_quick_clipboard(handle: &tauri::AppHandle) {
+    let _ = pet::show_bubble_window(handle);
+    let clip = clipboard_util::read_clipboard_text().unwrap_or_default();
+    let is_empty = clip.trim().is_empty();
+    let is_pro = handle
+        .try_state::<license::EntitlementState>()
+        .map(|e| e.is_pro())
+        .unwrap_or(false);
+    let raw_action = handle
+        .try_state::<settings::SettingsState>()
+        .map(|s| s.ai_settings().quick_clipboard_action)
+        .unwrap_or_else(|| "attach".to_string());
+    // 비Pro는 즉시 실행 모드를 저장값과 무관하게 "attach"로 투영 (V30)
+    let action = if is_pro { raw_action } else { "attach".to_string() };
+    let payload = QuickClipboardAxPayload {
+        id: QUICK_CLIPBOARD_AX_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1,
+        created_at_ms: now_unix_ms(),
+        text: clip,
+        action,
+        is_empty,
+    };
+    // N3: 리스너가 아직 등록되지 않았을 수 있으므로 버퍼에도 저장 (프론트가 id로 중복 실행 방지)
+    if let Some(pending) = handle.try_state::<PendingQuickClipboardAx>() {
+        pending.store(payload.clone());
+    }
+    let _ = handle.emit_to("pet-bubble", "quick-clipboard-ax", payload);
+}
+
+/// `AiSettings.quick_clipboard_shortcut` 기반으로 전역 클립보드 AX 단축키를 등록하거나 해제한다.
+pub fn register_quick_clipboard_shortcut(
+    app: &tauri::AppHandle,
+    shortcut: &str,
+) -> Result<(), String> {
+    let trimmed = shortcut.trim();
+    if settings::is_reserved_global_shortcut(trimmed) {
+        return Err("E19:SHORTCUT_RESERVED".into());
+    }
+    let manager = app.global_shortcut();
+    if let Some(previous) = REGISTERED_QUICK_CLIPBOARD_SHORTCUT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()
+    {
+        let _ = manager.unregister(previous.as_str());
+    }
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    manager
+        .on_shortcut(trimmed, move |app, _shortcut, event| {
+            if event.state == ShortcutState::Pressed {
+                let handle = app.clone();
+                let _ = app.run_on_main_thread(move || {
+                    handle_quick_clipboard(&handle);
+                });
+            }
+        })
+        .map_err(|e| e.to_string())?;
+    *REGISTERED_QUICK_CLIPBOARD_SHORTCUT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = Some(trimmed.to_string());
+    Ok(())
+}
 
 /// `AiSettings.ghost_shortcut` 기반으로 고스트 모드 전역 단축키를 등록하거나 해제한다.
 pub fn register_ghost_shortcut(app: &tauri::AppHandle, shortcut: &str) -> Result<(), String> {
     let trimmed = shortcut.trim();
-    if settings::is_reserved_spotlight_shortcut(trimmed) {
-        return Err("단독 Esc 키는 단축키로 지정할 수 없습니다.".into());
+    if settings::is_reserved_global_shortcut(trimmed) {
+        return Err("E19:SHORTCUT_RESERVED".into());
     }
     let manager = app.global_shortcut();
     if let Some(previous) = REGISTERED_GHOST_SHORTCUT
@@ -68,8 +191,8 @@ pub fn register_ghost_shortcut(app: &tauri::AppHandle, shortcut: &str) -> Result
 /// `AiSettings.bubble_shortcut` 기반으로 펫 AI 말풍선 전역 단축키를 등록하거나 해제한다.
 pub fn register_bubble_shortcut(app: &tauri::AppHandle, shortcut: &str) -> Result<(), String> {
     let trimmed = shortcut.trim();
-    if settings::is_reserved_spotlight_shortcut(trimmed) {
-        return Err("단독 Esc 키는 단축키로 지정할 수 없습니다.".into());
+    if settings::is_reserved_global_shortcut(trimmed) {
+        return Err("E19:SHORTCUT_RESERVED".into());
     }
     let manager = app.global_shortcut();
     if let Some(previous) = REGISTERED_BUBBLE_SHORTCUT
@@ -113,7 +236,9 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_store::Builder::new().build())
         .manage(guard_state)
+        .manage(PendingQuickClipboardAx::default())
         .invoke_handler(tauri::generate_handler![
+            take_pending_quick_clipboard_ax,
             settings::get_settings,
             settings::get_runtime_settings,
             settings::save_settings,
@@ -141,6 +266,15 @@ pub fn run() {
             preset::export_preset,
             preset::import_preset,
             ai::ask_pet_ai,
+            ai::ask_pet_ai_stream,
+            ai::cancel_pet_ai,
+            ai::test_webhook,
+            ai::read_attachment_file,
+            ai::open_local_source,
+            chat_sessions::list_chat_sessions,
+            chat_sessions::save_chat_session,
+            chat_sessions::delete_chat_session,
+            chat_sessions::clear_chat_sessions,
             ai::test_ai_connection,
             ai::list_ai_models,
             ai::append_note_to_file,
@@ -193,6 +327,7 @@ pub fn run() {
             let work_min = pet_loaded.pomodoro_work_min;
             let bubble_shortcut = ai_loaded.bubble_shortcut.clone();
             let ghost_shortcut = ai_loaded.ghost_shortcut.clone();
+            let quick_clipboard_shortcut = ai_loaded.quick_clipboard_shortcut.clone();
             let settings_state = settings::SettingsState::new(
                 loaded,
                 pet_loaded,
@@ -235,6 +370,12 @@ pub fn run() {
             // 고스트 모드 전역 단축키 등록
             if let Err(e) = register_ghost_shortcut(app.handle(), &ghost_shortcut) {
                 eprintln!("고스트 모드 단축키({ghost_shortcut}) 등록 실패: {e}");
+            }
+            // 전역 클립보드 AX 단축키 등록 (F41, 빈 문자열이면 비활성화)
+            if let Err(e) =
+                register_quick_clipboard_shortcut(app.handle(), &quick_clipboard_shortcut)
+            {
+                eprintln!("클립보드 AX 단축키({quick_clipboard_shortcut}) 등록 실패: {e}");
             }
             // 스포트라이트 단축키 등록 및 추적 스레드 시작
             spotlight::init(app.handle())?;
@@ -310,4 +451,41 @@ pub fn run() {
                 }
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pending_quick_clipboard_ax_is_consumed_once_n3() {
+        let pending = PendingQuickClipboardAx::default();
+        assert_eq!(pending.take(), None);
+        let first = QuickClipboardAxPayload {
+            id: 1,
+            created_at_ms: 1_000,
+            text: "first".into(),
+            action: "attach".into(),
+            is_empty: false,
+        };
+        pending.store(first.clone());
+        // 1회 소비 → 이후 None
+        assert_eq!(pending.take(), Some(first));
+        assert_eq!(pending.take(), None);
+        // 1슬롯: 연속 저장 시 최신 1건만 유지
+        let second = QuickClipboardAxPayload { id: 2, created_at_ms: 2_000, text: "second".into(), action: "attach".into(), is_empty: false };
+        let third = QuickClipboardAxPayload { id: 3, created_at_ms: 3_000, text: "third".into(), action: "summarize".into(), is_empty: false };
+        pending.store(second);
+        pending.store(third.clone());
+        assert_eq!(pending.take(), Some(third.clone()));
+        assert_eq!(pending.take(), None);
+        // 유효 시간 내 소비는 성공, 이후 None
+        pending.store(third.clone());
+        assert_eq!(pending.take_fresh(3_000 + QUICK_CLIPBOARD_AX_MAX_AGE_MS, QUICK_CLIPBOARD_AX_MAX_AGE_MS), Some(third.clone()));
+        assert_eq!(pending.take_fresh(3_000, QUICK_CLIPBOARD_AX_MAX_AGE_MS), None);
+        // 오래된 페이로드는 버려지고 슬롯도 비워진다
+        pending.store(third);
+        assert_eq!(pending.take_fresh(3_001 + QUICK_CLIPBOARD_AX_MAX_AGE_MS, QUICK_CLIPBOARD_AX_MAX_AGE_MS), None);
+        assert_eq!(pending.take(), None);
+    }
 }

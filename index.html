@@ -327,25 +327,34 @@
 
       <!-- v0.4 AI 펫 탭 -->
       <section class="layout-single" data-tab-panel="ai" hidden>
-        <fieldset id="ai-settings-fieldset">
+        <fieldset id="ai-provider-fieldset">
           <legend data-i18n="legend_ai_settings">AI 펫 어시스턴트</legend>
+          <div data-banner-slot="ai-provider"></div>
           <div class="field-stack">
             <label class="field"><span data-i18n="label_ai_provider">AI 프로바이더</span>
               <div class="segmented" role="radiogroup" data-i18n-aria="label_ai_provider" aria-label="AI 프로바이더">
-                <label><input type="radio" name="ai_provider" value="gemini" /><span data-i18n="ai_provider_gemini">Gemini</span></label>
-                <label><input type="radio" name="ai_provider" value="openai" /><span data-i18n="ai_provider_openai">OpenAI</span></label>
-                <label><input type="radio" name="ai_provider" value="claude" /><span data-i18n="ai_provider_claude">Claude</span></label>
-                <label><input type="radio" name="ai_provider" value="ollama" /><span data-i18n="ai_provider_ollama">Ollama (로컬)</span></label>
+                <label><input type="radio" name="ai_provider" value="gemini" /><span data-i18n="ai_provider_gemini">Gemini</span><span class="provider-dot" data-provider-dot="gemini" hidden></span></label>
+                <label><input type="radio" name="ai_provider" value="openai" /><span data-i18n="ai_provider_openai">OpenAI</span><span class="provider-dot" data-provider-dot="openai" hidden></span></label>
+                <label><input type="radio" name="ai_provider" value="claude" /><span data-i18n="ai_provider_claude">Claude</span><span class="provider-dot" data-provider-dot="claude" hidden></span></label>
+                <label><input type="radio" name="ai_provider" value="ollama" /><span data-i18n="ai_provider_ollama">Ollama (로컬)</span><span class="provider-dot" data-provider-dot="ollama" hidden></span></label>
+                <label><input type="radio" name="ai_provider" value="openai_compat" /><span data-i18n="ai_provider_openai_compat">OpenAI 호환</span><span class="provider-dot" data-provider-dot="openai_compat" hidden></span></label>
               </div>
               <span></span>
             </label>
-            <label class="field" id="ai-api-key-row"><span data-i18n="label_ai_api_key">API 키</span>
-              <div class="license-row">
-                <input type="password" class="mono" id="ai-api-key" autocomplete="off" spellcheck="false" />
-                <button type="button" id="ai-api-key-toggle" data-i18n-title="ai_api_key_toggle" title="API 키 표시/숨기기">👁</button>
-              </div>
-              <span></span>
-            </label>
+
+            <div class="field-stack" id="ai-api-key-row">
+              <label class="field"><span data-i18n="label_ai_api_key">API 키</span>
+                <div class="license-row">
+                  <span id="ai-dpapi-badge" class="dpapi-badge" data-saved="false">미등록</span>
+                  <input type="password" class="mono" id="ai-api-key" autocomplete="off" spellcheck="false" />
+                  <button type="button" id="ai-api-key-toggle" data-i18n-title="ai_api_key_toggle" title="API 키 표시/숨기기">👁</button>
+                  <button type="button" id="ai-key-clear-btn" data-i18n="btn_clear_api_key" hidden>키 삭제</button>
+                </div>
+                <span></span>
+              </label>
+            </div>
+            <p class="form-note" id="ai-ollama-key-note" data-i18n="ai_ollama_no_key" hidden>로컬 Ollama는 API 키가 필요 없습니다.</p>
+
             <label class="field"><span data-i18n="label_ai_model">모델명</span>
               <div class="field-stack">
                 <select id="ai-model-select" class="mono" hidden></select>
@@ -353,10 +362,73 @@
               </div>
               <span></span>
             </label>
-            <label class="field" id="ai-base-url-row" hidden><span data-i18n="label_ai_base_url">로컬 URL</span>
-              <input type="url" class="mono" id="ai-base-url" autocomplete="off" spellcheck="false" />
-              <span></span>
+
+            <div class="field-stack" id="ai-base-url-row" hidden>
+              <label class="field"><span id="ai-base-url-label" data-i18n="label_ai_compat_url">엔드포인트 URL</span>
+                <input type="url" class="mono" id="ai-base-url" autocomplete="off" spellcheck="false" />
+                <span></span>
+              </label>
+              <div class="preset-chips-row">
+                <button type="button" class="preset-chip-btn" data-url-preset="https://openrouter.ai/api/v1" data-i18n="ai_preset_openrouter">OpenRouter</button>
+                <button type="button" class="preset-chip-btn" data-url-preset="https://api.groq.com/openai/v1" data-i18n="ai_preset_groq">Groq</button>
+                <button type="button" class="preset-chip-btn" data-url-preset="http://localhost:1234/v1" data-i18n="ai_preset_lmstudio">LM Studio</button>
+                <button type="button" class="preset-chip-btn" data-url-preset="http://localhost:11434" data-i18n="ai_preset_ollama">Ollama 로컬</button>
+              </div>
+              <p class="form-note" data-i18n="ai_compat_url_note">로컬(localhost/127.0.0.1)만 http:// 허용, 외부 서버는 https:// 필수입니다.</p>
+            </div>
+
+            <div class="upload-actions">
+              <button type="button" id="ai-test-btn" data-i18n="btn_ai_test">연결 테스트</button>
+              <button type="button" class="primary" id="ai-save-btn" data-i18n="btn_ai_save">AI 설정 저장</button>
+            </div>
+            <p id="ai-status" class="status-line"></p>
+            <div id="ai-diag-card" class="diag-card" role="status" hidden>
+              <div class="diag-card-head">
+                <strong id="ai-diag-title"></strong>
+                <code id="ai-diag-code" class="diag-code mono"></code>
+              </div>
+              <p id="ai-diag-hint" class="diag-hint"></p>
+              <p id="ai-diag-detail" class="diag-detail mono" hidden></p>
+            </div>
+            <p class="form-note" data-i18n="ai_dpapi_note">API 키는 Windows DPAPI로 암호화되어 이 PC에만 보관되며, 클라우드 프로바이더 실행 시에만 선택한 API로 직접 전송됩니다.</p>
+          </div>
+        </fieldset>
+
+        <fieldset id="ai-knowledge-fieldset">
+          <legend><span data-i18n="legend_knowledge_folders">로컬 지식 폴더 (RAG)</span> <span class="pro-badge" data-i18n="pro_badge">PRO</span> <span class="badge" id="ai-knowledge-count">0/3</span></legend>
+          <div data-banner-slot="ai-knowledge"></div>
+          <div class="field-stack">
+            <div id="ai-knowledge-list" class="knowledge-list"></div>
+            <div class="upload-actions">
+              <button type="button" id="ai-knowledge-add-btn" data-i18n="btn_add_knowledge_folder">+ 폴더 추가…</button>
+            </div>
+            <p class="form-note" data-i18n="knowledge_folders_note">등록한 폴더의 텍스트·코드 파일(≤512KB, 폴더당 300개)만 PC 내부 BM25 키워드로 검색합니다. 외부 임베딩 전송은 하지 않습니다.</p>
+          </div>
+        </fieldset>
+
+        <fieldset id="ai-sessions-fieldset">
+          <legend data-i18n="legend_ai_sessions">대화 세션 &amp; 저장 설정</legend>
+          <div class="field-stack">
+            <label class="checkbox-field">
+              <input type="checkbox" id="ai-save-chat-history" checked />
+              <span data-i18n="label_save_chat_history">대화 세션 로컬 저장 (chat_sessions.json)</span>
             </label>
+            <p class="form-note" id="ai-sessions-summary"></p>
+            <div class="upload-actions">
+              <button type="button" id="ai-sessions-clear-btn" data-i18n="btn_clear_all_sessions">저장된 대화 전체 삭제</button>
+            </div>
+            <div id="ai-sessions-clear-confirm" class="inline-confirm-bar" role="alert" hidden>
+              <span data-i18n="sessions_clear_confirm_msg">저장된 모든 대화 기록을 삭제할까요?</span>
+              <button type="button" class="danger-btn" id="ai-sessions-clear-confirm-btn" data-i18n="btn_confirm_clear_sessions">확인: 전체 삭제</button>
+              <button type="button" id="ai-sessions-clear-cancel-btn" data-i18n="btn_cancel">취소</button>
+            </div>
+          </div>
+        </fieldset>
+
+        <fieldset id="ai-shortcuts-webhook-fieldset">
+          <legend data-i18n="legend_shortcuts">단축키 · 노트 · 웹훅 &amp; 브리핑</legend>
+          <div data-banner-slot="ai-shortcuts"></div>
+          <div class="field-stack">
             <div class="field-stack">
               <label class="field"><span data-i18n="label_ai_bubble_shortcut">말풍선 단축키</span>
                 <input type="text" class="mono" id="ai-bubble-shortcut" autocomplete="off" spellcheck="false" placeholder="Ctrl+Alt+A" />
@@ -365,15 +437,35 @@
               <p class="form-note" data-i18n-html="ai_bubble_shortcut_note">어디서나 AI 펫 말풍선을 여닫는 전역 단축키입니다. 예: <kbd>Ctrl+Alt+A</kbd></p>
             </div>
             <div class="field-stack">
-              <label class="field"><span>고스트 모드 단축키</span>
+              <label class="field"><span data-i18n="label_ai_ghost_shortcut">고스트 모드 단축키</span>
                 <input type="text" class="mono" id="ai-ghost-shortcut" autocomplete="off" spellcheck="false" placeholder="Ctrl+Shift+G" />
                 <span></span>
               </label>
-              <label class="field"><span>고스트 투명도</span>
+              <label class="field"><span data-i18n="label_ai_ghost_opacity">고스트 투명도</span>
                 <input type="range" id="ai-ghost-opacity" min="15" max="80" step="5" value="36" />
                 <span class="mono" id="ai-ghost-opacity-value">36%</span>
               </label>
-              <p class="form-note">고스트 모드를 켜고 끄는 단축키(예: <kbd>Ctrl+Shift+G</kbd>)와 반투명 불투명도를 설정합니다.</p>
+              <p class="form-note" data-i18n="ai_ghost_note">고스트 모드를 켜고 끄는 단축키(예: Ctrl+Shift+G)와 반투명 불투명도를 설정합니다.</p>
+            </div>
+            <div class="field-stack">
+              <label class="field"><span data-i18n="label_quick_clip_shortcut">전역 클립보드 AX 단축키</span>
+                <input type="text" class="mono" id="ai-quick-clipboard-shortcut" autocomplete="off" spellcheck="false" placeholder="Ctrl+Alt+Q" />
+                <span></span>
+              </label>
+              <label class="field"><span data-i18n="label_quick_clip_action">클립보드 실행 모드</span>
+                <select id="ai-quick-clipboard-action">
+                  <option value="attach" data-i18n="quick_clip_attach">질문 대기 (기본·Free)</option>
+                  <option value="summarize" data-i18n="quick_clip_summarize">즉시 요약 (PRO)</option>
+                  <option value="translate" data-i18n="quick_clip_translate">즉시 번역 (PRO)</option>
+                  <option value="explain_error" data-i18n="quick_clip_explain_error">즉시 에러 해석 (PRO)</option>
+                </select>
+                <span></span>
+              </label>
+              <p class="form-note" data-i18n="quick_clip_note">어디서나 복사한 내용을 말풍선 첨부 칩으로 불러옵니다. 비워두면 비활성화됩니다.</p>
+              <div id="shortcut-conflict-banner" class="shortcut-conflict-banner" role="alert" hidden>
+                <span id="shortcut-conflict-msg" data-i18n="shortcut_conflict_warn">OS 창 메뉴 또는 입력기(IME)와 충돌할 수 있는 단축키입니다.</span>
+                <button type="button" id="btn-shortcut-apply-safe" data-i18n="btn_shortcut_apply_safe">Ctrl+Alt+Q 적용</button>
+              </div>
             </div>
             <div class="field-stack">
               <label class="field"><span data-i18n="label_ai_note_file_path">노트 파일 경로</span>
@@ -386,25 +478,50 @@
               <p class="form-note" data-i18n="ai_note_file_note">말풍선의 '노트에 기입' 버튼으로 정리 내용을 이어쓸 Markdown(.md) 파일 경로입니다.</p>
             </div>
             <div class="field-stack">
-              <label class="field"><span>팀 웹훅 URL</span>
-                <input type="url" class="mono" id="ai-webhook-url" autocomplete="off" spellcheck="false" placeholder="https://hooks.slack.com/services/… 또는 Discord 웹훅" />
+              <div data-banner-slot="ai-webhook"></div>
+              <label class="field"><span data-i18n="label_webhook_url">팀 웹훅 URL</span>
+                <div class="license-row">
+                  <input type="url" class="mono" id="ai-webhook-url" autocomplete="off" spellcheck="false" />
+                  <button type="button" id="ai-webhook-test-btn" data-i18n="btn_webhook_test">웹훅 테스트</button>
+                </div>
                 <span></span>
               </label>
-              <p class="form-note">Slack 또는 Discord 웹훅 URL을 등록하면 노트 미리보기에서 원클릭으로 브리핑을 전송할 수 있습니다.</p>
+              <p class="form-note" data-i18n="webhook_note">https:// Slack 또는 Discord 웹훅 URL을 등록하면 노트 패널에서 바로 전송할 수 있습니다.</p>
             </div>
             <div class="field-stack">
-              <label class="field"><span>AX 브리핑 알림 시각</span>
+              <label class="field"><span data-i18n="label_briefing_time">AX 브리핑 알림 시각</span>
                 <input type="time" class="mono" id="ai-briefing-time" />
                 <span></span>
               </label>
-              <p class="form-note">매일 지정한 시각(예: 17:50)에 펫이 오늘의 할 일과 노트를 모은 AX 브리핑 작성을 제안합니다. (비워두면 끔)</p>
+              <p class="form-note" data-i18n="briefing_time_note">매일 지정한 시각에 오늘의 할 일과 노트를 모은 데일리 AX 브리핑을 제안합니다. (비워두면 끔)</p>
             </div>
-            <div class="upload-actions">
-              <button type="button" id="ai-test-btn" data-i18n="btn_ai_test">연결 테스트</button>
-              <button type="button" class="primary" id="ai-save-btn" data-i18n="btn_ai_save">AI 설정 저장</button>
+          </div>
+        </fieldset>
+
+        <fieldset id="ai-privacy-fieldset">
+          <legend data-i18n="legend_privacy">데이터 전송 &amp; 프라이버시 고지</legend>
+          <div class="privacy-tier-card">
+            <div class="privacy-tier-row">
+              <span class="privacy-badge privacy-badge--step" data-i18n="privacy_step_1_badge">1단계 · 무텔레메트리</span>
+              <div>
+                <strong data-i18n="privacy_tier_1">Wobble 자체 서버 수집 없음 (무텔레메트리)</strong>
+                <p class="form-note" data-i18n="privacy_tier_1_desc">사용 통계·대화·할 일·노트·지식 폴더는 이 PC에만 저장됩니다.</p>
+              </div>
             </div>
-            <p id="ai-status" class="status-line"></p>
-            <p class="form-note" data-i18n="ai_dpapi_note">API 키는 Windows DPAPI로 암호화되어 이 PC에만 안전하게 보관되며, AI 요청 시에만 선택한 프로바이더로 직접 전송됩니다.</p>
+            <div class="privacy-tier-row">
+              <span class="privacy-badge privacy-badge--local" data-i18n="privacy_step_2_badge">2단계 · 완전 로컬 모드</span>
+              <div>
+                <strong data-i18n="privacy_tier_2">로컬 Ollama 사용 시 PC 밖 전송 없음</strong>
+                <p class="form-note" data-i18n="privacy_tier_2_desc">오프라인 환경에서도 외부 전송 없이 그대로 동작합니다.</p>
+              </div>
+            </div>
+            <div class="privacy-tier-row">
+              <span class="privacy-badge privacy-badge--cloud" data-i18n="privacy_step_3_badge">3단계 · 명시적 실행 전송</span>
+              <div>
+                <strong data-i18n="privacy_tier_3">클라우드 BYOK·웹훅은 사용자가 실행할 때만 선택한 대상(API/웹훅)으로 직접 전송</strong>
+                <p class="form-note" data-i18n="privacy_tier_3_desc">전송 전 시크릿 감지 가드(E24)가 키·토큰 유출을 사전 경고합니다.</p>
+              </div>
+            </div>
           </div>
         </fieldset>
 
@@ -427,6 +544,7 @@
               <span class="badge" id="ai-skills-count">0/4</span>
             </div>
             <div id="ai-skill-slots" class="skill-slots"></div>
+            <p class="form-note" data-i18n="ai_skills_slash_note">등록한 커스텀 스킬은 말풍선 입력창 `/` 명령 팔레트에도 자동으로 표시됩니다.</p>
             <div class="upload-actions">
               <button type="button" id="ai-skill-add-btn" data-i18n="btn_add_skill">+ 스킬 추가</button>
               <button type="button" class="primary" id="ai-skills-save-btn" data-i18n="btn_ai_save">AI 설정 저장</button>

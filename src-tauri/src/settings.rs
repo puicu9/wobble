@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
@@ -30,7 +31,6 @@ const CHARACTER_ORDERS: [&str; 2] = ["sequence", "random"];
 const CHARACTER_CYCLES: [&str; 2] = ["shake", "timer"];
 const PET_KINDS: [&str; 7] = ["cat", "dog", "rabbit", "bear", "fox", "panda", "image"];
 const PET_ACCESSORIES: [&str; 5] = ["none", "glasses", "beret", "muffler", "headset"];
-const AI_PROVIDERS: [&str; 4] = ["gemini", "openai", "claude", "ollama"];
 const AI_ROLES: [&str; 5] = ["general", "dev", "writer", "tutor", "coach"];
 const WELLNESS_INTERVALS: [u32; 4] = [0, 30, 45, 60];
 const MAX_CUSTOM_SKILLS: usize = 4;
@@ -357,53 +357,271 @@ impl Default for CustomSkill {
     }
 }
 
+/// 지원 AI 프로바이더 5종 (v0.5: `openai_compat` 추가)
+pub const AI_PROVIDERS: [&str; 5] = ["gemini", "openai", "claude", "ollama", "openai_compat"];
+/// 전역 클립보드 AX 단축키 동작 4종 (`attach` 외 3종은 Pro 즉시 실행 모드)
+pub const QUICK_CLIPBOARD_ACTIONS: [&str; 4] = ["attach", "summarize", "translate", "explain_error"];
+/// 로컬 지식 폴더 최대 등록 개수 (Pro 전용)
+pub const MAX_KNOWLEDGE_FOLDERS: usize = 3;
+/// Ollama 기본 엔드포인트
+pub const DEFAULT_OLLAMA_BASE_URL: &str = "http://localhost:11434";
+
+/// 내부 저장/런타임 전용 프로바이더 설정 (디스크: api_key는 "dpapi:...", 메모리: 복호화 평문)
+/// 절대 UI 커맨드 반환값이나 이벤트 페이로드로 직접 직렬화하지 않는다.
+/// Debug는 평문 키 노출 방지를 위해 수동 구현(마스킹)한다. (V26)
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StoredProviderConfig {
+    pub api_key: String,
+    pub model: String,
+    pub base_url: String,
+}
+
+/// UI 노출용 프로바이더 설정 (평문 api_key 필드 자체를 갖지 않음 — V26/V31)
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct ProviderConfigView {
+    pub has_api_key: bool,
+    /// 예: "sk-••••1234" (8자 이상: 앞 3자 + "••••" + 뒤 4자, 1~7자: "••••••••", 미등록: "")
+    pub api_key_masked: String,
+    pub model: String,
+    pub base_url: String,
+}
+
+/// save_ai_settings / test_ai_connection / list_ai_models 입력용 프로바이더 업데이트 구조체
+/// Debug는 평문 키 노출 방지를 위해 수동 구현(마스킹)한다. (V26)
+#[derive(Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct ProviderConfigUpdateInput {
+    /// Some(비공백 문자열)이면 새 키로 교체, None 또는 공백이면 기존 DPAPI 키 유지
+    pub api_key_update: Option<String>,
+    /// true이면 기존 저장 키 삭제
+    pub clear_api_key: bool,
+    pub model: String,
+    pub base_url: String,
+}
+
 /// AI 연결 설정값 (별도 키 "ai"로 저장, #[serde(default)]로 기존 JSON 완벽 호환)
+/// Debug는 평문 키(슬롯·레거시 필드) 노출 방지를 위해 수동 구현한다. (V26)
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AiSettings {
-    /// 프로바이더 (gemini | openai | claude | ollama)
+    /// 활성 프로바이더 (gemini | openai | claude | ollama | openai_compat)
     pub provider: String,
-    /// API 키 (클라우드 프로바이더용, 저장 시 DPAPI 암호화)
-    pub api_key: String,
-    /// 모델명 (빈 문자열이면 프로바이더 기본 모델 사용)
-    pub model: String,
-    /// Ollama 등 로컬/커스텀 엔드포인트 URL
-    pub base_url: String,
+    /// 프로바이더별 키·모델·엔드포인트 (5개 슬롯 항상 존재)
+    pub provider_configs: BTreeMap<String, StoredProviderConfig>,
     /// 펫 AI 말풍선 전역 단축키 (빈 문자열이면 비활성화)
     pub bubble_shortcut: String,
     /// 고스트 모드(반투명 클릭 통과) 전역 단축키 (빈 문자열이면 비활성화)
     pub ghost_shortcut: String,
     /// 고스트 모드 불투명도 (15 ~ 80%)
     pub ghost_opacity: u8,
+    /// 전역 클립보드 AX 단축키 (기본 Ctrl+Alt+Q, 빈 문자열이면 비활성화)
+    pub quick_clipboard_shortcut: String,
+    /// 클립보드 단축키 동작 ("attach" | Pro: "summarize" | "translate" | "explain_error")
+    pub quick_clipboard_action: String,
     /// 정리된 노트 자동 저장 파일 경로 (빈 문자열이면 기본 경로 사용)
     pub note_file_path: String,
-    /// 팀 공유용 외부 웹훅 URL (Slack / Discord 등, 빈 문자열이면 비활성화)
+    /// 팀 공유용 외부 웹훅 URL (https:// 전용, 빈 문자열이면 비활성화 — V33)
     pub webhook_url: String,
     /// 매일 자동 AX 브리핑 알림 시각 ("HH:MM", 빈 문자열이면 비활성화)
     pub daily_briefing_time: String,
+    /// 로컬 지식 폴더 절대 경로 목록 (최대 3개, Pro 전용)
+    pub knowledge_folders: Vec<String>,
+    /// 대화 세션 디스크 저장 여부 (기본 true)
+    pub save_chat_history: bool,
     /// AI 전문 역할 ("general" | "dev" | "writer" | "tutor" | "coach")
     pub ai_role: String,
     /// 사용자 정의 퀵 스킬 칩 목록 (최대 4개, Pro 전용)
     pub custom_skills: Vec<CustomSkill>,
+
+    // --- v0.4 레거시 마이그레이션 전용 (역직렬화 시에만 읽고, 저장 시 직렬화 제외) ---
+    #[serde(skip_serializing)]
+    pub api_key: String,
+    #[serde(skip_serializing)]
+    pub model: String,
+    #[serde(skip_serializing)]
+    pub base_url: String,
+}
+
+impl std::fmt::Debug for StoredProviderConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StoredProviderConfig")
+            .field("api_key", &mask_api_key(&self.api_key))
+            .field("model", &self.model)
+            .field("base_url", &self.base_url)
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for ProviderConfigUpdateInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProviderConfigUpdateInput")
+            .field(
+                "api_key_update",
+                &self.api_key_update.as_deref().map(mask_api_key),
+            )
+            .field("clear_api_key", &self.clear_api_key)
+            .field("model", &self.model)
+            .field("base_url", &self.base_url)
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for AiSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // 평문 키가 로그·에러 문자열로 새지 않도록 마스킹 뷰 기준으로만 출력한다 (V26)
+        f.debug_struct("AiSettings")
+            .field("provider", &self.provider)
+            .field("provider_configs", &self.provider_configs)
+            .field("bubble_shortcut", &self.bubble_shortcut)
+            .field("ghost_shortcut", &self.ghost_shortcut)
+            .field("quick_clipboard_shortcut", &self.quick_clipboard_shortcut)
+            .field("quick_clipboard_action", &self.quick_clipboard_action)
+            .field("knowledge_folders", &self.knowledge_folders)
+            .field("save_chat_history", &self.save_chat_history)
+            .field("ai_role", &self.ai_role)
+            .field("legacy_api_key", &mask_api_key(&self.api_key))
+            .finish_non_exhaustive()
+    }
+}
+
+/// UI 반환 및 `ai-settings-changed` 이벤트 전용 뷰 (평문 키 완전 차단)
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct AiSettingsView {
+    pub provider: String,
+    pub provider_configs: BTreeMap<String, ProviderConfigView>,
+    pub bubble_shortcut: String,
+    pub ghost_shortcut: String,
+    pub ghost_opacity: u8,
+    pub quick_clipboard_shortcut: String,
+    pub quick_clipboard_action: String,
+    pub note_file_path: String,
+    pub webhook_url: String,
+    pub daily_briefing_time: String,
+    pub knowledge_folders: Vec<String>,
+    /// knowledge_folders 중 현재 OS에서 존재하지 않는 경로 목록 (`⚠ 경로 없음` 배지 표시용)
+    pub missing_knowledge_folders: Vec<String>,
+    pub save_chat_history: bool,
+    pub ai_role: String,
+    pub custom_skills: Vec<CustomSkill>,
+}
+
+/// save_ai_settings / test_ai_connection / list_ai_models 입력 DTO
+/// 필드 누락 시 기존 동작을 깨지 않도록 Default는 AiSettings 기본값과 동일하게 맞춘다.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default)]
+pub struct AiSettingsUpdateInput {
+    pub provider: String,
+    pub provider_configs: BTreeMap<String, ProviderConfigUpdateInput>,
+    pub bubble_shortcut: String,
+    pub ghost_shortcut: String,
+    pub ghost_opacity: u8,
+    pub quick_clipboard_shortcut: String,
+    pub quick_clipboard_action: String,
+    pub note_file_path: String,
+    pub webhook_url: String,
+    pub daily_briefing_time: String,
+    pub knowledge_folders: Vec<String>,
+    pub save_chat_history: bool,
+    pub ai_role: String,
+    pub custom_skills: Vec<CustomSkill>,
+}
+
+impl Default for AiSettingsUpdateInput {
+    fn default() -> Self {
+        let d = AiSettings::default();
+        Self {
+            provider: d.provider,
+            provider_configs: BTreeMap::new(),
+            bubble_shortcut: d.bubble_shortcut,
+            ghost_shortcut: d.ghost_shortcut,
+            ghost_opacity: d.ghost_opacity,
+            quick_clipboard_shortcut: d.quick_clipboard_shortcut,
+            quick_clipboard_action: d.quick_clipboard_action,
+            note_file_path: d.note_file_path,
+            webhook_url: d.webhook_url,
+            daily_briefing_time: d.daily_briefing_time,
+            knowledge_folders: d.knowledge_folders,
+            save_chat_history: d.save_chat_history,
+            ai_role: d.ai_role,
+            custom_skills: d.custom_skills,
+        }
+    }
+}
+
+/// 5개 프로바이더 슬롯 기본값을 생성한다. (ollama만 기본 URL 보유)
+fn default_provider_configs() -> BTreeMap<String, StoredProviderConfig> {
+    AI_PROVIDERS
+        .iter()
+        .map(|p| {
+            let cfg = StoredProviderConfig {
+                base_url: if *p == "ollama" {
+                    DEFAULT_OLLAMA_BASE_URL.to_string()
+                } else {
+                    String::new()
+                },
+                ..Default::default()
+            };
+            (p.to_string(), cfg)
+        })
+        .collect()
 }
 
 impl Default for AiSettings {
     fn default() -> Self {
         Self {
             provider: "gemini".into(),
-            api_key: String::new(),
-            model: String::new(),
-            base_url: "http://localhost:11434".into(),
+            provider_configs: default_provider_configs(),
             bubble_shortcut: "Ctrl+Alt+A".into(),
             ghost_shortcut: "Ctrl+Shift+G".into(),
             ghost_opacity: 36,
+            quick_clipboard_shortcut: "Ctrl+Alt+Q".into(),
+            quick_clipboard_action: "attach".into(),
             note_file_path: String::new(),
             webhook_url: String::new(),
             daily_briefing_time: String::new(),
+            knowledge_folders: Vec::new(),
+            save_chat_history: true,
             ai_role: "general".into(),
             custom_skills: Vec::new(),
+            api_key: String::new(),
+            model: String::new(),
+            base_url: String::new(),
         }
     }
+}
+
+/// API 키를 UI 표시용으로 마스킹한다. (`chars()` 기준 UTF-8 안전 — V31)
+pub fn mask_api_key(plain: &str) -> String {
+    let trimmed = plain.trim();
+    let chars: Vec<char> = trimmed.chars().collect();
+    match chars.len() {
+        0 => String::new(),
+        1..=7 => "••••••••".into(),
+        n => {
+            let head: String = chars[..3].iter().collect();
+            let tail: String = chars[n - 4..].iter().collect();
+            format!("{head}••••{tail}")
+        }
+    }
+}
+
+/// 지식 폴더 목록을 공백 제거·중복 제거(대소문자 무시)한다.
+pub(crate) fn dedupe_knowledge_folders(folders: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for raw in folders {
+        let mut f = raw.trim().to_string();
+        while f.len() > 3 && (f.ends_with('\\') || f.ends_with('/')) {
+            f.pop();
+        }
+        if f.is_empty() {
+            continue;
+        }
+        if !out.iter().any(|o| o.eq_ignore_ascii_case(&f)) {
+            out.push(f);
+        }
+    }
+    out
 }
 
 impl AiSettings {
@@ -414,27 +632,49 @@ impl AiSettings {
         self.provider = if AI_PROVIDERS.contains(&provider.as_str()) {
             provider
         } else {
-            defaults.provider
+            defaults.provider.clone()
         };
+        // 5개 슬롯만 유지하고 누락 슬롯은 기본값으로 채운다
+        let mut configs = default_provider_configs();
+        for (name, slot) in configs.iter_mut() {
+            if let Some(existing) = self.provider_configs.remove(name) {
+                *slot = existing;
+            }
+            slot.api_key = slot.api_key.trim().to_string();
+            slot.model = slot.model.trim().to_string();
+            slot.base_url = slot.base_url.trim().trim_end_matches('/').to_string();
+            if name == "ollama" && slot.base_url.is_empty() {
+                slot.base_url = DEFAULT_OLLAMA_BASE_URL.to_string();
+            }
+        }
+        self.provider_configs = configs;
         self.api_key = self.api_key.trim().to_string();
         self.model = self.model.trim().to_string();
-        let base_url = self.base_url.trim().trim_end_matches('/').to_string();
-        self.base_url = if base_url.is_empty() {
-            defaults.base_url
-        } else {
-            base_url
-        };
+        self.base_url = self.base_url.trim().trim_end_matches('/').to_string();
+
         let bubble_shortcut = self.bubble_shortcut.trim().to_string();
-        self.bubble_shortcut = if is_reserved_spotlight_shortcut(&bubble_shortcut) {
+        self.bubble_shortcut = if is_reserved_global_shortcut(&bubble_shortcut) {
             defaults.bubble_shortcut
         } else {
             bubble_shortcut
         };
         let ghost_shortcut = self.ghost_shortcut.trim().to_string();
-        self.ghost_shortcut = if is_reserved_spotlight_shortcut(&ghost_shortcut) {
+        self.ghost_shortcut = if is_reserved_global_shortcut(&ghost_shortcut) {
             defaults.ghost_shortcut
         } else {
             ghost_shortcut
+        };
+        let quick_shortcut = self.quick_clipboard_shortcut.trim().to_string();
+        self.quick_clipboard_shortcut = if is_reserved_global_shortcut(&quick_shortcut) {
+            defaults.quick_clipboard_shortcut
+        } else {
+            quick_shortcut
+        };
+        let action = self.quick_clipboard_action.trim().to_ascii_lowercase();
+        self.quick_clipboard_action = if QUICK_CLIPBOARD_ACTIONS.contains(&action.as_str()) {
+            action
+        } else {
+            defaults.quick_clipboard_action
         };
         self.ghost_opacity = self.ghost_opacity.clamp(15, 80);
         self.note_file_path = self.note_file_path.trim().to_string();
@@ -445,6 +685,9 @@ impl AiSettings {
         } else {
             String::new()
         };
+        let mut folders = dedupe_knowledge_folders(&self.knowledge_folders);
+        folders.truncate(MAX_KNOWLEDGE_FOLDERS);
+        self.knowledge_folders = folders;
         let role = self.ai_role.trim().to_ascii_lowercase();
         self.ai_role = if AI_ROLES.contains(&role.as_str()) {
             role
@@ -461,6 +704,319 @@ impl AiSettings {
         }
         self
     }
+
+    /// 지정 프로바이더 슬롯을 반환한다. (없으면 기본 슬롯)
+    pub fn config_for(&self, provider: &str) -> StoredProviderConfig {
+        self.provider_configs
+            .get(provider)
+            .cloned()
+            .unwrap_or_else(|| default_provider_configs().remove(provider).unwrap_or_default())
+    }
+
+    /// 현재 활성 프로바이더 슬롯을 반환한다.
+    pub fn active_config(&self) -> StoredProviderConfig {
+        self.config_for(&self.provider)
+    }
+
+    /// 평문 키를 제거한 UI 뷰로 변환한다. (V26/V31)
+    pub fn to_view(&self) -> AiSettingsView {
+        let provider_configs = AI_PROVIDERS
+            .iter()
+            .map(|p| {
+                let cfg = self.config_for(p);
+                (
+                    p.to_string(),
+                    ProviderConfigView {
+                        has_api_key: !cfg.api_key.trim().is_empty(),
+                        api_key_masked: mask_api_key(&cfg.api_key),
+                        model: cfg.model,
+                        base_url: cfg.base_url,
+                    },
+                )
+            })
+            .collect();
+        let missing_knowledge_folders = self
+            .knowledge_folders
+            .iter()
+            .filter(|f| !std::path::Path::new(f.as_str()).is_dir())
+            .cloned()
+            .collect();
+        AiSettingsView {
+            provider: self.provider.clone(),
+            provider_configs,
+            bubble_shortcut: self.bubble_shortcut.clone(),
+            ghost_shortcut: self.ghost_shortcut.clone(),
+            ghost_opacity: self.ghost_opacity,
+            quick_clipboard_shortcut: self.quick_clipboard_shortcut.clone(),
+            quick_clipboard_action: self.quick_clipboard_action.clone(),
+            note_file_path: self.note_file_path.clone(),
+            webhook_url: self.webhook_url.clone(),
+            daily_briefing_time: self.daily_briefing_time.clone(),
+            knowledge_folders: self.knowledge_folders.clone(),
+            missing_knowledge_folders,
+            save_chat_history: self.save_chat_history,
+            ai_role: self.ai_role.clone(),
+            custom_skills: self.custom_skills.clone(),
+        }
+    }
+
+    /// v0.4 단일 `api_key`/`model`/`base_url`을 `provider_configs`로 이관한다.
+    /// 레거시 값이 하나라도 존재했으면 true(디스크 재저장으로 평문 최상위 키 제거 필요)를 반환한다.
+    pub(crate) fn migrate_legacy_fields(&mut self) -> bool {
+        let legacy_key = self.api_key.trim().to_string();
+        let legacy_model = self.model.trim().to_string();
+        let legacy_url = self.base_url.trim().trim_end_matches('/').to_string();
+        if legacy_key.is_empty() && legacy_model.is_empty() && legacy_url.is_empty() {
+            return false;
+        }
+        let provider = {
+            let p = self.provider.trim().to_ascii_lowercase();
+            if AI_PROVIDERS.contains(&p.as_str()) {
+                p
+            } else {
+                "gemini".to_string()
+            }
+        };
+        for p in AI_PROVIDERS {
+            self.provider_configs
+                .entry(p.to_string())
+                .or_insert_with(|| default_provider_configs().remove(p).unwrap_or_default());
+        }
+        if let Some(slot) = self.provider_configs.get_mut(&provider) {
+            if !legacy_key.is_empty() && slot.api_key.trim().is_empty() {
+                slot.api_key = legacy_key;
+            }
+            if !legacy_model.is_empty() && slot.model.trim().is_empty() {
+                slot.model = legacy_model;
+            }
+        }
+        // v0.4의 base_url은 Ollama 전용이었으므로 기본값이 아닌 사용자 지정 URL만 ollama 슬롯으로 이관
+        if !legacy_url.is_empty() && legacy_url != DEFAULT_OLLAMA_BASE_URL {
+            if let Some(slot) = self.provider_configs.get_mut("ollama") {
+                let current = slot.base_url.trim().trim_end_matches('/');
+                if current.is_empty() || current == DEFAULT_OLLAMA_BASE_URL {
+                    slot.base_url = legacy_url;
+                }
+            }
+        }
+        self.api_key.clear();
+        self.model.clear();
+        self.base_url.clear();
+        true
+    }
+
+    /// 저장용 복제본을 만든다. (모든 슬롯 api_key를 DPAPI 암호화)
+    pub(crate) fn to_stored(&self) -> Result<AiSettings, String> {
+        let mut stored = self.clone();
+        stored.api_key.clear();
+        stored.model.clear();
+        stored.base_url.clear();
+        for slot in stored.provider_configs.values_mut() {
+            if !slot.api_key.is_empty() {
+                slot.api_key = dpapi::protect(&slot.api_key)?;
+            }
+        }
+        Ok(stored)
+    }
+}
+
+/// 기존 메모리 설정(`previous`)을 기준으로 UI 입력을 병합한다. (미입력 키는 기존 DPAPI 키 보존)
+pub fn merge_ai_update(previous: &AiSettings, input: AiSettingsUpdateInput) -> AiSettings {
+    let mut configs = BTreeMap::new();
+    for p in AI_PROVIDERS {
+        let prev_slot = previous.config_for(p);
+        let merged = match input.provider_configs.get(p) {
+            Some(upd) => {
+                let api_key = if upd.clear_api_key {
+                    String::new()
+                } else if let Some(new_key) = upd
+                    .api_key_update
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    new_key.to_string()
+                } else {
+                    prev_slot.api_key.clone()
+                };
+                StoredProviderConfig {
+                    api_key,
+                    model: upd.model.clone(),
+                    base_url: upd.base_url.clone(),
+                }
+            }
+            None => prev_slot,
+        };
+        configs.insert(p.to_string(), merged);
+    }
+    AiSettings {
+        provider: input.provider,
+        provider_configs: configs,
+        bubble_shortcut: input.bubble_shortcut,
+        ghost_shortcut: input.ghost_shortcut,
+        ghost_opacity: input.ghost_opacity,
+        quick_clipboard_shortcut: input.quick_clipboard_shortcut,
+        quick_clipboard_action: input.quick_clipboard_action,
+        note_file_path: input.note_file_path,
+        webhook_url: input.webhook_url,
+        daily_briefing_time: input.daily_briefing_time,
+        knowledge_folders: input.knowledge_folders,
+        save_chat_history: input.save_chat_history,
+        ai_role: input.ai_role,
+        custom_skills: input.custom_skills,
+        api_key: String::new(),
+        model: String::new(),
+        base_url: String::new(),
+    }
+}
+
+/// `openai_compat` base_url 검증 (V31, ⚑D3): https:// 또는 localhost/127.0.0.1 한정 http://만 허용
+pub fn validate_compat_base_url(url: &str) -> Result<(), String> {
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        return Err("E21:INVALID_ENDPOINT_URL".into());
+    }
+    let (is_https, host, _port, _path) =
+        crate::ai::parse_http_url(trimmed).map_err(|_| "E21:INVALID_ENDPOINT_URL".to_string())?;
+    let host = host.trim().to_ascii_lowercase();
+    if host.is_empty() || host.contains('@') || host.contains(char::is_whitespace) {
+        return Err("E21:INVALID_ENDPOINT_URL".into());
+    }
+    if is_https || host == "localhost" || host == "127.0.0.1" {
+        Ok(())
+    } else {
+        Err("E21:INVALID_ENDPOINT_URL".into())
+    }
+}
+
+/// 웹훅 URL 검증 (V33): 빈 문자열 허용, 그 외 https:// + 공개 호스트만 허용
+pub fn validate_webhook_url(url: &str) -> Result<(), String> {
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    const ERR: &str = "E22:INVALID_WEBHOOK_URL";
+    if trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err(ERR.into());
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let Some(rest) = lower.strip_prefix("https://") else {
+        return Err(ERR.into());
+    };
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..authority_end];
+    if authority.is_empty() || authority.contains('@') {
+        return Err(ERR.into());
+    }
+    // 포트 제거 (IPv6 대괄호 표기 고려)
+    let host = if authority.starts_with('[') {
+        match authority.find(']') {
+            Some(i) => &authority[..=i],
+            None => return Err(ERR.into()),
+        }
+    } else {
+        authority.split(':').next().unwrap_or("")
+    };
+    let host = host.trim_end_matches('.');
+    if host.is_empty() {
+        return Err(ERR.into());
+    }
+    let blocked_exact = [
+        "localhost",
+        "127.0.0.1",
+        "0.0.0.0",
+        "[::1]",
+        "[::]",
+        "169.254.169.254",
+        "metadata.google.internal",
+    ];
+    if blocked_exact.contains(&host)
+        || host.starts_with("127.")
+        || host.starts_with("169.254.")
+        || host.ends_with(".localhost")
+    {
+        return Err(ERR.into());
+    }
+    // IPv6 리터럴(IPv4 매핑 ::ffff:, 링크 로컬 fe80:, 로컬 fc/fd) 및 10진/16진 정수 IP 우회 표기 차단 (V33)
+    if host.starts_with('[') {
+        let inner = host.trim_start_matches('[').trim_end_matches(']');
+        if inner.starts_with("::ffff:")
+            || inner.starts_with("fe80:")
+            || inner.starts_with("fc")
+            || inner.starts_with("fd")
+            || inner == "0:0:0:0:0:0:0:1"
+        {
+            return Err(ERR.into());
+        }
+    } else if host.starts_with("0x")
+        || host.chars().all(|c| c.is_ascii_digit())
+        || host.split('.').any(|seg| seg.len() > 1 && seg.starts_with('0') && seg.chars().all(|c| c.is_ascii_digit()))
+    {
+        return Err(ERR.into());
+    }
+    Ok(())
+}
+
+/// 단축키 문자열을 대소문자·공백·수식키 순서와 무관하게 비교 가능한 형태로 정규화한다.
+pub(crate) fn normalize_shortcut_key(shortcut: &str) -> String {
+    let mut modifiers: Vec<String> = Vec::new();
+    let mut keys: Vec<String> = Vec::new();
+    for raw in shortcut.split('+') {
+        let tok = raw.trim().to_ascii_lowercase();
+        if tok.is_empty() {
+            continue;
+        }
+        let tok = match tok.as_str() {
+            "control" | "ctl" => "ctrl".to_string(),
+            "option" => "alt".to_string(),
+            "esc" => "escape".to_string(),
+            "cmd" | "command" | "super" | "meta" | "windows" => "win".to_string(),
+            _ => tok,
+        };
+        if matches!(tok.as_str(), "ctrl" | "alt" | "shift" | "win") {
+            if !modifiers.contains(&tok) {
+                modifiers.push(tok);
+            }
+        } else {
+            keys.push(tok);
+        }
+    }
+    modifiers.sort();
+    modifiers.extend(keys);
+    modifiers.join("+")
+}
+
+/// 전역 단축키로 지정할 수 없는 예약 키인지 확인한다. (V35: 단독 Esc, Win/Super/Meta 조합)
+pub(crate) fn is_reserved_global_shortcut(shortcut: &str) -> bool {
+    if is_reserved_spotlight_shortcut(shortcut) {
+        return true;
+    }
+    shortcut.split('+').any(|tok| {
+        matches!(
+            tok.trim().to_ascii_lowercase().as_str(),
+            "win" | "windows" | "super" | "meta" | "cmd" | "command"
+        )
+    })
+}
+
+/// 4종 전역 단축키(spotlight/bubble/ghost/quick_clipboard)의 예약 키·중복을 검사한다. (V35, E19 일원화)
+pub(crate) fn check_shortcut_conflicts(shortcuts: &[&str]) -> Result<(), String> {
+    let mut seen: Vec<String> = Vec::new();
+    for s in shortcuts {
+        let trimmed = s.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if is_reserved_global_shortcut(trimmed) {
+            return Err("E19:SHORTCUT_RESERVED".into());
+        }
+        let key = normalize_shortcut_key(trimmed);
+        if seen.contains(&key) {
+            return Err("E19:SHORTCUT_CONFLICT".into());
+        }
+        seen.push(key);
+    }
+    Ok(())
 }
 
 /// `HH:MM` (00:00~23:59) 형식인지 검증한다.
@@ -643,26 +1199,31 @@ pub fn load_pet(app: &AppHandle) -> PetSettings {
     read_store::<PetSettings>(app, PET_STORE_KEY).normalized()
 }
 
-/// 저장된 AI 설정을 불러온다. (DPAPI 복호화 및 기존 평문 키 자동 이관 포함)
+/// 저장된 AI 설정을 불러온다. (v0.4 단일 키 → v0.5 provider_configs 이관, 슬롯별 DPAPI 복호화 포함)
 pub fn load_ai(app: &AppHandle) -> AiSettings {
-    let mut ai = read_store::<AiSettings>(app, AI_STORE_KEY).normalized();
-    if !ai.api_key.is_empty() {
-        match dpapi::unprotect_or_legacy(&ai.api_key) {
-            Ok((plain, needs_migration)) => {
-                ai.api_key = plain;
-                if needs_migration && !ai.api_key.is_empty() {
-                    // 기존 v0.3 평문 키를 DPAPI로 암호화해 즉시 저장소에 이관(V26)
-                    if let Ok(encrypted) = dpapi::protect(&ai.api_key) {
-                        let mut stored = ai.clone();
-                        stored.api_key = encrypted;
-                        let _ = write_store(app, AI_STORE_KEY, &stored);
-                    }
+    let mut ai = read_store::<AiSettings>(app, AI_STORE_KEY);
+    let mut needs_persist = ai.migrate_legacy_fields();
+    for slot in ai.provider_configs.values_mut() {
+        if slot.api_key.trim().is_empty() {
+            slot.api_key.clear();
+            continue;
+        }
+        match dpapi::unprotect_or_legacy(&slot.api_key) {
+            Ok((plain, migrated)) => {
+                slot.api_key = plain;
+                if migrated {
+                    needs_persist = true;
                 }
             }
-            Err(_) => {
-                // DPAPI 복호화 실패 시 크래시 없이 미설정 상태로 폴백(V26)
-                ai.api_key.clear();
-            }
+            // DPAPI 복호화 실패 시 크래시 없이 미설정 상태로 폴백(V26)
+            Err(_) => slot.api_key.clear(),
+        }
+    }
+    let ai = ai.normalized();
+    if needs_persist {
+        // 레거시 평문 최상위 키는 skip_serializing으로 settings.json에서 영구 제거된다
+        if let Ok(stored) = ai.to_stored() {
+            let _ = write_store(app, AI_STORE_KEY, &stored);
         }
     }
     ai
@@ -767,7 +1328,8 @@ pub(crate) fn validate_custom_skills(skills: &[CustomSkill]) -> Result<(), Strin
     Ok(())
 }
 
-/// 비Pro 상태에서 새로 Pro 전용 AI 역할/커스텀 스킬을 저장하려는지 검사한다. (V30 비파괴)
+/// 비Pro 상태에서 새로 Pro 전용 AI 설정을 저장하려는지 검사한다. (V30 비파괴)
+/// 기존에 저장된 Pro 값(역할·스킬·지식 폴더·즉시 실행 동작)은 그대로 두거나 줄이는 것만 허용한다.
 pub(crate) fn check_ai_pro_write(
     previous: &AiSettings,
     next: &AiSettings,
@@ -781,6 +1343,56 @@ pub(crate) fn check_ai_pro_write(
     }
     if !next.custom_skills.is_empty() && next.custom_skills != previous.custom_skills {
         return Err("E10:PRO_REQUIRED".into());
+    }
+    let adds_folder = next.knowledge_folders.iter().any(|f| {
+        !previous
+            .knowledge_folders
+            .iter()
+            .any(|p| p.eq_ignore_ascii_case(f))
+    });
+    if adds_folder {
+        return Err("E10:PRO_REQUIRED".into());
+    }
+    if next.quick_clipboard_action != "attach"
+        && next.quick_clipboard_action != previous.quick_clipboard_action
+    {
+        return Err("E10:PRO_REQUIRED".into());
+    }
+    Ok(())
+}
+
+/// 저장 전 AI 설정 입력을 검증한다. (E19/E21/E22/E23, 단축키 등록 이전 단계의 순수 검증)
+pub(crate) fn validate_ai_settings(
+    previous: &AiSettings,
+    next: &AiSettings,
+    spotlight_shortcut: &str,
+) -> Result<(), String> {
+    validate_custom_skills(&next.custom_skills)?;
+    check_shortcut_conflicts(&[
+        spotlight_shortcut,
+        &next.bubble_shortcut,
+        &next.ghost_shortcut,
+        &next.quick_clipboard_shortcut,
+    ])?;
+    let compat = next.config_for("openai_compat");
+    if next.provider == "openai_compat" || !compat.base_url.trim().is_empty() {
+        validate_compat_base_url(&compat.base_url)?;
+    }
+    let ollama = next.config_for("ollama");
+    if crate::ai::parse_http_url(&ollama.base_url).is_err() {
+        return Err("E21:INVALID_ENDPOINT_URL".into());
+    }
+    validate_webhook_url(&next.webhook_url)?;
+    // 새로 추가한 지식 폴더만 존재 여부를 검사 (기존 등록 폴더가 사라진 경우는 `경로 없음` 배지로 표시 — US20-4)
+    for folder in &next.knowledge_folders {
+        let is_new = !previous
+            .knowledge_folders
+            .iter()
+            .any(|p| p.eq_ignore_ascii_case(folder));
+        let path = std::path::Path::new(folder);
+        if is_new && (!path.is_absolute() || !path.is_dir()) {
+            return Err("E23:INVALID_KNOWLEDGE_FOLDER".into());
+        }
     }
     Ok(())
 }
@@ -808,6 +1420,16 @@ pub fn apply_settings(
     let previous = previous_settings.spotlight_shortcut.clone();
     // 단독 Esc/Escape 입력 시 normalized()가 기본값(Ctrl+Alt+F)으로 덮어쓰지 않고 이전 단축키를 유지하도록 먼저 검사 (V9)
     let rejected_reserved = is_reserved_spotlight_shortcut(&settings.spotlight_shortcut);
+    // v0.5: 스포트라이트 단축키를 바꾸는 경우 Win+ 금지 및 AI 3종 단축키와의 중복을 E19로 차단 (V35)
+    if normalize_shortcut_key(&settings.spotlight_shortcut) != normalize_shortcut_key(&previous) {
+        let ai = state.ai_settings();
+        check_shortcut_conflicts(&[
+            &settings.spotlight_shortcut,
+            &ai.bubble_shortcut,
+            &ai.ghost_shortcut,
+            &ai.quick_clipboard_shortcut,
+        ])?;
+    }
     let mut settings = settings.normalized();
     check_app_pro_write(&previous_settings, &settings, is_pro)?;
     if rejected_reserved {
@@ -881,60 +1503,67 @@ fn store_pet(
     Ok(pet)
 }
 
-/// 현재 AI 설정 조회
+/// 현재 AI 설정 조회 (평문 API 키 없이 마스킹 뷰만 반환 — V26/V31)
 #[tauri::command]
-pub fn get_ai_settings(state: State<'_, SettingsState>) -> AiSettings {
-    state.ai_settings()
+pub fn get_ai_settings(state: State<'_, SettingsState>) -> AiSettingsView {
+    state.ai_settings().to_view()
 }
 
-/// AI 설정 저장 후 모든 창에 ai-settings-changed 이벤트 전송
-/// `bubble_shortcut`이 바뀌었으면 전역 단축키를 재등록하고, 예약 키/등록 실패 시 이전 단축키를 유지한다.
-/// 저장소(`settings.json`)에는 DPAPI로 암호화된 `api_key`만 기록한다.
+/// AI 설정 저장 후 모든 창에 ai-settings-changed(마스킹 뷰) 이벤트 전송
+/// 단축키 3종(bubble/ghost/quick_clipboard)이 바뀌었으면 전역 단축키를 재등록하고, 등록 실패 시 이전 단축키를 유지한다.
+/// 저장소(`settings.json`)에는 슬롯별 DPAPI로 암호화된 `api_key`만 기록한다.
 #[tauri::command]
 pub fn save_ai_settings(
     app: AppHandle,
     state: State<'_, SettingsState>,
     entitlement: State<'_, EntitlementState>,
-    ai: AiSettings,
-) -> Result<AiSettings, String> {
+    ai: AiSettingsUpdateInput,
+) -> Result<AiSettingsView, String> {
     let previous = state.ai_settings();
-    let previous_shortcut = previous.bubble_shortcut.clone();
-    let previous_ghost_shortcut = previous.ghost_shortcut.clone();
-    let rejected_reserved = is_reserved_spotlight_shortcut(&ai.bubble_shortcut);
-    let rejected_ghost_reserved = is_reserved_spotlight_shortcut(&ai.ghost_shortcut);
-    let mut ai = ai.normalized();
-    validate_custom_skills(&ai.custom_skills)?;
+    // 예약 키는 normalized()가 기본값으로 바꾸기 전에 원본으로 검사해 E19로 거부한다
+    for s in [
+        &ai.bubble_shortcut,
+        &ai.ghost_shortcut,
+        &ai.quick_clipboard_shortcut,
+    ] {
+        if !s.trim().is_empty() && is_reserved_global_shortcut(s) {
+            return Err("E19:SHORTCUT_RESERVED".into());
+        }
+    }
+    if dedupe_knowledge_folders(&ai.knowledge_folders).len() > MAX_KNOWLEDGE_FOLDERS {
+        return Err("E19:KNOWLEDGE_MAX_3".into());
+    }
+    let mut ai = merge_ai_update(&previous, ai).normalized();
+    validate_ai_settings(&previous, &ai, &state.spotlight_shortcut())?;
     check_ai_pro_write(&previous, &ai, entitlement.is_pro())?;
 
-    if rejected_reserved {
-        ai.bubble_shortcut = previous_shortcut;
-    } else if ai.bubble_shortcut != previous_shortcut
+    if ai.bubble_shortcut != previous.bubble_shortcut
         && crate::register_bubble_shortcut(&app, &ai.bubble_shortcut).is_err()
     {
-        let _ = crate::register_bubble_shortcut(&app, &previous_shortcut);
-        ai.bubble_shortcut = previous_shortcut;
+        let _ = crate::register_bubble_shortcut(&app, &previous.bubble_shortcut);
+        ai.bubble_shortcut = previous.bubble_shortcut.clone();
     }
-
-    if rejected_ghost_reserved {
-        ai.ghost_shortcut = previous_ghost_shortcut;
-    } else if ai.ghost_shortcut != previous_ghost_shortcut
+    if ai.ghost_shortcut != previous.ghost_shortcut
         && crate::register_ghost_shortcut(&app, &ai.ghost_shortcut).is_err()
     {
-        let _ = crate::register_ghost_shortcut(&app, &previous_ghost_shortcut);
-        ai.ghost_shortcut = previous_ghost_shortcut;
+        let _ = crate::register_ghost_shortcut(&app, &previous.ghost_shortcut);
+        ai.ghost_shortcut = previous.ghost_shortcut.clone();
+    }
+    if ai.quick_clipboard_shortcut != previous.quick_clipboard_shortcut
+        && crate::register_quick_clipboard_shortcut(&app, &ai.quick_clipboard_shortcut).is_err()
+    {
+        let _ = crate::register_quick_clipboard_shortcut(&app, &previous.quick_clipboard_shortcut);
+        ai.quick_clipboard_shortcut = previous.quick_clipboard_shortcut.clone();
     }
 
-    // 메모리 상태와 이벤트에는 복호화된 평문 키를 유지하고, 디스크 저장 시에만 DPAPI 암호화 적용
-    let mut stored_ai = ai.clone();
-    if !stored_ai.api_key.is_empty() {
-        stored_ai.api_key = dpapi::protect(&stored_ai.api_key)?;
-    }
-    write_store(&app, AI_STORE_KEY, &stored_ai)?;
+    // 메모리 상태에는 복호화된 평문 키를 유지하고, 디스크 저장 시에만 DPAPI 암호화 적용
+    write_store(&app, AI_STORE_KEY, &ai.to_stored()?)?;
     *state.ai.lock().unwrap_or_else(|e| e.into_inner()) = ai.clone();
 
-    app.emit("ai-settings-changed", &ai)
+    let view = ai.to_view();
+    app.emit("ai-settings-changed", &view)
         .map_err(|e| e.to_string())?;
-    Ok(ai)
+    Ok(view)
 }
 
 /// 오늘의 할 일 목록을 정규화 및 검증한다. (최대 30개, 텍스트 1~200자)
@@ -1404,18 +2033,46 @@ mod tests {
     fn ai_settings_normalized_and_backward_compatible() {
         let empty: AiSettings = serde_json::from_str("{}").unwrap();
         assert_eq!(empty.provider, "gemini");
-        assert_eq!(empty.base_url, "http://localhost:11434");
+        assert_eq!(empty.provider_configs.len(), 5);
+        assert_eq!(empty.config_for("ollama").base_url, "http://localhost:11434");
         assert_eq!(empty.bubble_shortcut, "Ctrl+Alt+A");
+        assert_eq!(empty.quick_clipboard_shortcut, "Ctrl+Alt+Q");
+        assert_eq!(empty.quick_clipboard_action, "attach");
+        assert!(empty.save_chat_history);
         assert_eq!(empty.note_file_path, "");
         assert_eq!(empty.ai_role, "general");
         assert!(empty.custom_skills.is_empty());
 
+        let mut configs = BTreeMap::new();
+        configs.insert(
+            "openai".to_string(),
+            StoredProviderConfig {
+                api_key: "  sk-test  ".into(),
+                model: "  gpt-4o-mini ".into(),
+                base_url: String::new(),
+            },
+        );
+        configs.insert(
+            "ollama".to_string(),
+            StoredProviderConfig {
+                base_url: " http://127.0.0.1:11434/ ".into(),
+                ..Default::default()
+            },
+        );
+        configs.insert("unknown".to_string(), StoredProviderConfig::default());
         let dirty = AiSettings {
             provider: "OPENAI".into(),
-            api_key: "  sk-test  ".into(),
-            model: "  gpt-4o-mini ".into(),
-            base_url: " http://127.0.0.1:11434/ ".into(),
+            provider_configs: configs,
             bubble_shortcut: "  Ctrl+Shift+A  ".into(),
+            quick_clipboard_action: " SUMMARIZE ".into(),
+            knowledge_folders: vec![
+                " C:\\Docs\\ ".into(),
+                "c:\\docs".into(),
+                "".into(),
+                "D:\\A".into(),
+                "D:\\B".into(),
+                "D:\\C".into(),
+            ],
             note_file_path: "  C:\\Notes\\wobble.md  ".into(),
             ai_role: "  DEV ".into(),
             custom_skills: vec![CustomSkill {
@@ -1423,13 +2080,18 @@ mod tests {
                 label: " PR 요약 ".into(),
                 prompt: " 변경점을 요약해 줘 ".into(),
             }],
+            ..Default::default()
         }
         .normalized();
         assert_eq!(dirty.provider, "openai");
-        assert_eq!(dirty.api_key, "sk-test");
-        assert_eq!(dirty.model, "gpt-4o-mini");
-        assert_eq!(dirty.base_url, "http://127.0.0.1:11434");
+        assert_eq!(dirty.provider_configs.len(), 5);
+        assert!(!dirty.provider_configs.contains_key("unknown"));
+        assert_eq!(dirty.active_config().api_key, "sk-test");
+        assert_eq!(dirty.active_config().model, "gpt-4o-mini");
+        assert_eq!(dirty.config_for("ollama").base_url, "http://127.0.0.1:11434");
         assert_eq!(dirty.bubble_shortcut, "Ctrl+Shift+A");
+        assert_eq!(dirty.quick_clipboard_action, "summarize");
+        assert_eq!(dirty.knowledge_folders, vec!["C:\\Docs", "D:\\A", "D:\\B"]);
         assert_eq!(dirty.note_file_path, "C:\\Notes\\wobble.md");
         assert_eq!(dirty.ai_role, "dev");
         assert_eq!(dirty.custom_skills[0].id, "skill_1");
@@ -1437,26 +2099,36 @@ mod tests {
 
         let bad_role = AiSettings {
             ai_role: "hacker".into(),
+            quick_clipboard_action: "rm -rf".into(),
             ..Default::default()
         }
         .normalized();
         assert_eq!(bad_role.ai_role, "general");
+        assert_eq!(bad_role.quick_clipboard_action, "attach");
 
         let reserved_shortcut = AiSettings {
             bubble_shortcut: "Escape".into(),
+            quick_clipboard_shortcut: "Win+Q".into(),
             ..Default::default()
         }
         .normalized();
         assert_eq!(reserved_shortcut.bubble_shortcut, "Ctrl+Alt+A");
+        assert_eq!(reserved_shortcut.quick_clipboard_shortcut, "Ctrl+Alt+Q");
 
         let bad_provider = AiSettings {
             provider: "unknown".into(),
-            base_url: "   ".into(),
             ..Default::default()
         }
         .normalized();
         assert_eq!(bad_provider.provider, "gemini");
-        assert_eq!(bad_provider.base_url, "http://localhost:11434");
+
+        // openai_compat 프로바이더 허용
+        let compat = AiSettings {
+            provider: "openai_compat".into(),
+            ..Default::default()
+        }
+        .normalized();
+        assert_eq!(compat.provider, "openai_compat");
     }
 
     #[test]
@@ -1533,7 +2205,11 @@ mod tests {
             ..Default::default()
         };
         let mut edit_key_only = prev_pro.clone();
-        edit_key_only.api_key = "sk-new".into();
+        edit_key_only
+            .provider_configs
+            .get_mut("gemini")
+            .unwrap()
+            .api_key = "sk-new".into();
         assert!(check_ai_pro_write(&prev_pro, &edit_key_only, false).is_ok());
 
         // Free 상태에서 새로 역할 전환/스킬 추가 시도는 E10 반환
@@ -1628,5 +2304,299 @@ mod tests {
             },
         ];
         assert_eq!(count_newly_completed_todos(&prev, &next), 2);
+    }
+
+    #[test]
+    fn mask_api_key_boundaries_v31() {
+        assert_eq!(mask_api_key(""), "");
+        assert_eq!(mask_api_key("   "), "");
+        assert_eq!(mask_api_key("abcdefg"), "••••••••");
+        assert_eq!(mask_api_key("a"), "••••••••");
+        assert_eq!(mask_api_key("abcdefgh"), "abc••••efgh");
+        assert_eq!(mask_api_key("sk-test1234567890abcd"), "sk-••••abcd");
+        // 한글 포함 시에도 문자 경계 기준으로 안전하게 마스킹 (패닉 없음)
+        assert_eq!(mask_api_key("가나다라마바사아"), "가나다••••마바사아");
+        assert_eq!(mask_api_key("키한글7자"), "••••••••");
+    }
+
+    #[test]
+    fn v04_single_key_json_migrates_to_provider_configs() {
+        let v04 = json!({
+            "provider": "openai",
+            "api_key": "sk-legacy-plain-key",
+            "model": "gpt-4o",
+            "base_url": "http://192.168.0.10:11434/",
+            "bubble_shortcut": "Ctrl+Alt+A"
+        });
+        let mut ai: AiSettings = serde_json::from_value(v04).unwrap();
+        assert!(ai.migrate_legacy_fields());
+        let ai = ai.normalized();
+        assert_eq!(ai.provider, "openai");
+        assert_eq!(ai.active_config().api_key, "sk-legacy-plain-key");
+        assert_eq!(ai.active_config().model, "gpt-4o");
+        // v0.4 base_url은 Ollama 전용이었으므로 ollama 슬롯으로 이관
+        assert_eq!(ai.config_for("ollama").base_url, "http://192.168.0.10:11434");
+        assert_eq!(ai.config_for("gemini").api_key, "");
+        // 레거시 최상위 키는 메모리·직렬화 모두에서 제거된다
+        assert!(ai.api_key.is_empty());
+        let serialized = serde_json::to_value(&ai).unwrap();
+        assert!(serialized.get("api_key").is_none());
+        assert!(serialized.get("model").is_none());
+        assert!(serialized.get("base_url").is_none());
+
+        // 이미 v0.5 슬롯에 값이 있으면 레거시가 덮어쓰지 않는다
+        let mixed = json!({
+            "provider": "gemini",
+            "api_key": "legacy",
+            "provider_configs": { "gemini": { "api_key": "dpapi:new", "model": "", "base_url": "" } }
+        });
+        let mut ai2: AiSettings = serde_json::from_value(mixed).unwrap();
+        assert!(ai2.migrate_legacy_fields());
+        assert_eq!(ai2.config_for("gemini").api_key, "dpapi:new");
+
+        // 레거시 필드가 없으면 재저장 불필요
+        let mut clean: AiSettings = serde_json::from_str("{}").unwrap();
+        assert!(!clean.migrate_legacy_fields());
+    }
+
+    #[test]
+    fn ai_settings_view_never_contains_plain_key_v26() {
+        let mut ai = AiSettings::default();
+        ai.provider_configs.get_mut("gemini").unwrap().api_key = "AIzaSySecretPlainKey123".into();
+        ai.provider_configs.get_mut("claude").unwrap().api_key = "zq7Kx".into();
+        let view = ai.to_view();
+        let json_text = serde_json::to_string(&view).unwrap();
+        assert!(!json_text.contains("AIzaSySecretPlainKey123"));
+        assert!(!json_text.contains("\"api_key\""));
+        assert!(!json_text.contains("zq7Kx"));
+        let gem = &view.provider_configs["gemini"];
+        assert!(gem.has_api_key);
+        assert_eq!(gem.api_key_masked, "AIz••••y123");
+        assert!(!view.provider_configs["openai"].has_api_key);
+        assert_eq!(view.provider_configs.len(), 5);
+    }
+
+    #[test]
+    fn merge_update_preserves_key_when_blank_and_clears_on_request() {
+        let mut prev = AiSettings::default();
+        prev.provider_configs.get_mut("gemini").unwrap().api_key = "gem-key-1234".into();
+        prev.provider_configs.get_mut("openai").unwrap().api_key = "sk-old-123456".into();
+        let mut input = AiSettingsUpdateInput::default();
+        input.provider_configs.insert(
+            "gemini".into(),
+            ProviderConfigUpdateInput {
+                api_key_update: Some("   ".into()),
+                model: "gemini-2.5-pro".into(),
+                ..Default::default()
+            },
+        );
+        input.provider_configs.insert(
+            "openai".into(),
+            ProviderConfigUpdateInput {
+                api_key_update: Some("sk-new-key".into()),
+                clear_api_key: true,
+                ..Default::default()
+            },
+        );
+        input.provider_configs.insert(
+            "claude".into(),
+            ProviderConfigUpdateInput {
+                api_key_update: Some(" sk-ant-new ".into()),
+                ..Default::default()
+            },
+        );
+        let merged = merge_ai_update(&prev, input).normalized();
+        assert_eq!(merged.config_for("gemini").api_key, "gem-key-1234");
+        assert_eq!(merged.config_for("gemini").model, "gemini-2.5-pro");
+        assert_eq!(merged.config_for("openai").api_key, "");
+        assert_eq!(merged.config_for("claude").api_key, "sk-ant-new");
+        // 입력에 없는 슬롯은 이전 값 유지
+        assert_eq!(merged.config_for("ollama").base_url, "http://localhost:11434");
+        // 누락 필드는 기본값 (save_chat_history = true)
+        assert!(merged.save_chat_history);
+    }
+
+    #[test]
+    fn openai_compat_url_validation_v31() {
+        assert!(validate_compat_base_url("https://api.example.com/v1").is_ok());
+        assert!(validate_compat_base_url("http://localhost:1234/v1").is_ok());
+        assert!(validate_compat_base_url("http://127.0.0.1:8080/v1").is_ok());
+        for bad in [
+            "",
+            "   ",
+            "http://api.external.com/v1",
+            "ftp://bad.host",
+            "http://192.168.0.5:1234/v1",
+            "javascript:alert(1)",
+        ] {
+            assert_eq!(
+                validate_compat_base_url(bad).unwrap_err(),
+                "E21:INVALID_ENDPOINT_URL",
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn webhook_url_validation_v33() {
+        assert!(validate_webhook_url("").is_ok());
+        assert!(validate_webhook_url("https://hooks.slack.com/services/T/B/x").is_ok());
+        assert!(validate_webhook_url("https://discord.com/api/webhooks/1/abc").is_ok());
+        for bad in [
+            "http://hooks.example.com",
+            "javascript:alert(1)",
+            "file:///C:/Windows/win.ini",
+            "https://169.254.169.254/latest/meta-data",
+            "https://localhost/hook",
+            "https://127.0.0.1:8443/x",
+            "https://[::1]/x",
+            "https://user@169.254.169.254/x",
+            "https://",
+            "https://exa mple.com",
+            "https://[::ffff:169.254.169.254]/x",
+            "https://[fe80::1]/x",
+            "https://2852039166/x",
+            "https://0xa9fea9fe/x",
+            "https://0177.0.0.1/x",
+        ] {
+            assert_eq!(
+                validate_webhook_url(bad).unwrap_err(),
+                "E22:INVALID_WEBHOOK_URL",
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn debug_output_never_contains_plain_api_key_v26() {
+        let mut ai = AiSettings::default();
+        ai.provider_configs.get_mut("openai").unwrap().api_key =
+            "sk-plainsecret1234567890".into();
+        ai.api_key = "AIzaLegacyPlainKey123456".into();
+        let dbg = format!("{ai:?}");
+        assert!(!dbg.contains("plainsecret"), "{dbg}");
+        assert!(!dbg.contains("LegacyPlainKey"), "{dbg}");
+        let upd = ProviderConfigUpdateInput {
+            api_key_update: Some("sk-updatesecret1234567890".into()),
+            ..Default::default()
+        };
+        assert!(!format!("{upd:?}").contains("updatesecret"));
+    }
+
+    #[test]
+    fn four_shortcuts_conflict_escape_and_win_blocked_v35() {
+        assert!(check_shortcut_conflicts(&["Ctrl+Alt+F", "Ctrl+Alt+A", "Ctrl+Shift+G", "Ctrl+Alt+Q"]).is_ok());
+        // 빈 값(비활성)은 중복 검사 제외
+        assert!(check_shortcut_conflicts(&["Ctrl+Alt+F", "", "", "Ctrl+Alt+Q"]).is_ok());
+        // 대소문자·수식키 순서 무시 중복
+        assert_eq!(
+            check_shortcut_conflicts(&["Ctrl+Alt+F", "Ctrl+Alt+A", "Ctrl+Shift+G", "alt+ctrl+a"])
+                .unwrap_err(),
+            "E19:SHORTCUT_CONFLICT"
+        );
+        for reserved in ["Esc", "escape", "Win+A", "Super+Q", "Ctrl+Meta+K"] {
+            assert_eq!(
+                check_shortcut_conflicts(&["Ctrl+Alt+F", reserved]).unwrap_err(),
+                "E19:SHORTCUT_RESERVED",
+                "{reserved}"
+            );
+            assert!(is_reserved_global_shortcut(reserved));
+        }
+        assert!(!is_reserved_global_shortcut("Ctrl+Alt+Escape"));
+        assert!(!is_reserved_global_shortcut("Ctrl+Alt+W"));
+        assert_eq!(normalize_shortcut_key(" Shift + Ctrl + a "), "ctrl+shift+a");
+    }
+
+    #[test]
+    fn ai_pro_write_new_fields_non_destructive_v30() {
+        let base = AiSettings::default();
+        // Free: 지식 폴더 신규 추가 / 즉시 실행 동작 선택은 E10
+        let add_folder = AiSettings {
+            knowledge_folders: vec!["C:\\Docs".into()],
+            ..base.clone()
+        };
+        assert_eq!(
+            check_ai_pro_write(&base, &add_folder, false).unwrap_err(),
+            "E10:PRO_REQUIRED"
+        );
+        assert!(check_ai_pro_write(&base, &add_folder, true).is_ok());
+        let instant = AiSettings {
+            quick_clipboard_action: "summarize".into(),
+            ..base.clone()
+        };
+        assert_eq!(
+            check_ai_pro_write(&base, &instant, false).unwrap_err(),
+            "E10:PRO_REQUIRED"
+        );
+
+        // 체험 만료 후에도 기존 Pro 값을 유지하거나 줄이는 저장은 허용 (비파괴)
+        let prev_pro = AiSettings {
+            knowledge_folders: vec!["C:\\Docs".into(), "D:\\Code".into()],
+            quick_clipboard_action: "translate".into(),
+            ..base.clone()
+        };
+        let mut keep = prev_pro.clone();
+        keep.ghost_opacity = 50;
+        assert!(check_ai_pro_write(&prev_pro, &keep, false).is_ok());
+        let shrink = AiSettings {
+            knowledge_folders: vec!["c:\\docs".into()],
+            ..prev_pro.clone()
+        };
+        assert!(check_ai_pro_write(&prev_pro, &shrink, false).is_ok());
+    }
+
+    #[test]
+    fn validate_ai_settings_rejects_new_missing_folder_but_keeps_existing() {
+        let tmp = std::env::temp_dir();
+        let tmp_s = tmp.to_string_lossy().to_string();
+        let missing = tmp.join("wobble_missing_folder_v05_xyz").to_string_lossy().to_string();
+        let prev = AiSettings::default();
+        let ok = AiSettings {
+            knowledge_folders: vec![tmp_s.clone()],
+            ..prev.clone()
+        };
+        assert!(validate_ai_settings(&prev, &ok, "Ctrl+Alt+F").is_ok());
+        let bad = AiSettings {
+            knowledge_folders: vec![missing.clone()],
+            ..prev.clone()
+        };
+        assert_eq!(
+            validate_ai_settings(&prev, &bad, "Ctrl+Alt+F").unwrap_err(),
+            "E23:INVALID_KNOWLEDGE_FOLDER"
+        );
+        // 이미 등록돼 있던 폴더가 사라진 경우는 저장 허용 + 뷰에 missing 표시
+        let prev_with_missing = AiSettings {
+            knowledge_folders: vec![missing.clone()],
+            ..prev.clone()
+        };
+        assert!(validate_ai_settings(&prev_with_missing, &prev_with_missing, "Ctrl+Alt+F").is_ok());
+        assert_eq!(prev_with_missing.to_view().missing_knowledge_folders, vec![missing]);
+        // spotlight와 중복되는 단축키는 E19
+        let dup = AiSettings {
+            quick_clipboard_shortcut: "Ctrl+Alt+F".into(),
+            ..prev.clone()
+        };
+        assert_eq!(
+            validate_ai_settings(&prev, &dup, "ctrl+alt+f").unwrap_err(),
+            "E19:SHORTCUT_CONFLICT"
+        );
+        // openai_compat 활성 + URL 누락은 E21
+        let compat = AiSettings {
+            provider: "openai_compat".into(),
+            ..prev.clone()
+        };
+        assert_eq!(
+            validate_ai_settings(&prev, &compat, "Ctrl+Alt+F").unwrap_err(),
+            "E21:INVALID_ENDPOINT_URL"
+        );
+        // 웹훅 http:// 는 E22
+        let hook = AiSettings {
+            webhook_url: "http://hooks.example.com".into(),
+            ..prev
+        };
+        assert_eq!(
+            validate_ai_settings(&AiSettings::default(), &hook, "Ctrl+Alt+F").unwrap_err(),
+            "E22:INVALID_WEBHOOK_URL"
+        );
     }
 }

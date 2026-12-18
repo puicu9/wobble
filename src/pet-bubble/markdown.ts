@@ -4,7 +4,7 @@ import { setclipboardtext } from "../shared/settings";
 /**
  * XSS-safe 경량 Markdown 렌더러.
  * innerHTML을 전혀 사용하지 않고 DOM API(createElement + textContent)만으로
- * 펜스드 코드블록(복사 버튼 포함), 제목, 목록/체크리스트, 굵게, 인라인 코드를 렌더링한다.
+ * 펜스드 코드블록(복사 버튼 포함), 제목, 구분선, 인용구, 표, 목록/체크리스트, 굵게, 인라인 코드를 렌더링한다.
  */
 export function rendersafemarkdown(container: HTMLElement, raw: string): void {
   container.replaceChildren();
@@ -36,7 +36,16 @@ export function rendersafemarkdown(container: HTMLElement, raw: string): void {
       continue;
     }
 
-    // 3. 제목 (# ~ ###)
+    // 3. 구분선 (---, ***, ___)
+    if (/^\s*([-*_])(?:\s*\1){2,}\s*$/.test(line)) {
+      const hr = document.createElement("hr");
+      hr.className = "md-hr";
+      container.append(hr);
+      idx += 1;
+      continue;
+    }
+
+    // 4. 제목 (# ~ ###)
     const headingMatch = /^(#{1,3})\s+(.+)$/.exec(line.trim());
     if (headingMatch) {
       const level = headingMatch[1].length;
@@ -48,7 +57,46 @@ export function rendersafemarkdown(container: HTMLElement, raw: string): void {
       continue;
     }
 
-    // 4. 순서 없는 목록 / 체크리스트 (- , * , - [ ] , - [x] )
+    // 5. 인용구 (> ...)
+    if (/^\s*>\s?/.test(line)) {
+      const bq = document.createElement("blockquote");
+      bq.className = "md-blockquote";
+      const quotelines: string[] = [];
+      while (idx < lines.length && /^\s*>\s?/.test(lines[idx])) {
+        quotelines.push(lines[idx].replace(/^\s*>\s?/, ""));
+        idx += 1;
+      }
+      quotelines.forEach((qline, qIdx) => {
+        if (qIdx > 0) bq.append(document.createElement("br"));
+        appendinlinenodes(bq, qline);
+      });
+      container.append(bq);
+      continue;
+    }
+
+    // 6. GFM 표 (| col1 | col2 | + 구분선 | --- | --- |)
+    if (
+      idx + 1 < lines.length &&
+      lines[idx].includes("|") &&
+      istableseparator(lines[idx + 1])
+    ) {
+      const headerCells = splitrowcells(lines[idx]);
+      idx += 2; // 헤더와 구분선 소비
+      const bodyRows: string[][] = [];
+      while (
+        idx < lines.length &&
+        lines[idx].trim() !== "" &&
+        lines[idx].includes("|") &&
+        !lines[idx].trimStart().startsWith("```")
+      ) {
+        bodyRows.push(splitrowcells(lines[idx]));
+        idx += 1;
+      }
+      container.append(buildtable(headerCells, bodyRows));
+      continue;
+    }
+
+    // 7. 순서 없는 목록 / 체크리스트 (- , * , - [ ] , - [x] )
     if (/^\s*[-*]\s+/.test(line)) {
       const ul = document.createElement("ul");
       ul.className = "md-list";
@@ -72,7 +120,7 @@ export function rendersafemarkdown(container: HTMLElement, raw: string): void {
       continue;
     }
 
-    // 5. 순서 있는 목록 (1. )
+    // 8. 순서 있는 목록 (1. )
     if (/^\s*\d+\.\s+/.test(line)) {
       const ol = document.createElement("ol");
       ol.className = "md-list";
@@ -87,7 +135,7 @@ export function rendersafemarkdown(container: HTMLElement, raw: string): void {
       continue;
     }
 
-    // 6. 일반 문단 (연속된 비어 있지 않은 평문 줄 묶기)
+    // 9. 일반 문단 (연속된 비어 있지 않은 평문 줄 묶기)
     const p = document.createElement("p");
     p.className = "md-para";
     const paralines: string[] = [];
@@ -95,7 +143,10 @@ export function rendersafemarkdown(container: HTMLElement, raw: string): void {
       idx < lines.length &&
       lines[idx].trim() !== "" &&
       !lines[idx].trimStart().startsWith("```") &&
+      !/^\s*([-*_])(?:\s*\1){2,}\s*$/.test(lines[idx]) &&
       !/^(#{1,3})\s+/.test(lines[idx].trim()) &&
+      !/^\s*>\s?/.test(lines[idx]) &&
+      !(idx + 1 < lines.length && lines[idx].includes("|") && istableseparator(lines[idx + 1])) &&
       !/^\s*[-*]\s+/.test(lines[idx]) &&
       !/^\s*\d+\.\s+/.test(lines[idx])
     ) {
@@ -176,4 +227,56 @@ function appendinlinenodes(parent: HTMLElement, text: string): void {
   if (lastidx < text.length) {
     parent.append(document.createTextNode(text.slice(lastidx)));
   }
+}
+
+/** Markdown 표 구분선(| --- | :---: |) 여부 확인 */
+function istableseparator(line: string): boolean {
+  const trimmed = line.trim();
+  if (!trimmed.includes("|")) return false;
+  const cells = splitrowcells(trimmed);
+  return cells.length > 0 && cells.every((c) => /^:?-{2,}:?$/.test(c));
+}
+
+/** 파이프 구분 표 행을 셀 배열로 분리 */
+function splitrowcells(line: string): string[] {
+  let s = line.trim();
+  if (s.startsWith("|")) s = s.slice(1);
+  if (s.endsWith("|")) s = s.slice(0, -1);
+  return s.split("|").map((cell) => cell.trim());
+}
+
+/** XSS-safe 표 DOM 생성 */
+function buildtable(headers: string[], rows: string[][]): HTMLElement {
+  const wrap = document.createElement("div");
+  wrap.className = "md-table-wrap";
+
+  const table = document.createElement("table");
+  table.className = "md-table";
+
+  const thead = document.createElement("thead");
+  const headTr = document.createElement("tr");
+  for (const cell of headers) {
+    const th = document.createElement("th");
+    appendinlinenodes(th, cell);
+    headTr.append(th);
+  }
+  thead.append(headTr);
+  table.append(thead);
+
+  if (rows.length > 0) {
+    const tbody = document.createElement("tbody");
+    for (const row of rows) {
+      const tr = document.createElement("tr");
+      for (let i = 0; i < headers.length; i += 1) {
+        const td = document.createElement("td");
+        appendinlinenodes(td, row[i] ?? "");
+        tr.append(td);
+      }
+      tbody.append(tr);
+    }
+    table.append(tbody);
+  }
+
+  wrap.append(table);
+  return wrap;
 }

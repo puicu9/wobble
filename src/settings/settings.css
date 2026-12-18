@@ -285,3 +285,228 @@ body {
   gap: var(--space-3);
   min-width: 0;
 }
+
+/* ==================== v0.5 AI 펫 탭 신규 컴포넌트 (F38~F41) ==================== */
+
+.provider-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  margin-left: 4px;
+  background: var(--success);
+  vertical-align: middle;
+}
+
+.dpapi-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--dpapi-empty-border);
+  background: var(--dpapi-empty-bg);
+  color: var(--dpapi-empty-text);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.dpapi-badge[data-saved="true"] {
+  border-color: var(--dpapi-saved-border);
+  background: var(--dpapi-saved-bg);
+  color: var(--dpapi-saved-text);
+}
+
+.preset-chips-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-left: var(--field-label-w);
+}
+
+.preset-chip-btn {
+  height: 24px;
+  padding: 0 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-full);
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: var(--fs-xs);
+  cursor: pointer;
+}
+
+.preset-chip-btn:hover {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+
+.diag-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: var(--diag-card-pad);
+  border-radius: var(--diag-card-radius);
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+}
+
+.diag-card[data-ok="true"] {
+  background: var(--diag-ok-bg);
+  border-color: var(--diag-ok-border);
+}
+
+.diag-card[data-ok="false"] {
+  background: var(--diag-err-bg);
+  border-color: var(--diag-err-border);
+}
+
+.diag-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.diag-code {
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--diag-code-bg);
+  border: 1px solid var(--diag-code-border);
+  font-size: 11px;
+  user-select: text;
+}
+
+.diag-hint,
+.diag-detail {
+  margin: 0;
+  font-size: var(--fs-xs);
+}
+
+.diag-detail {
+  color: var(--muted);
+  word-break: break-word;
+}
+
+.knowledge-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.knowledge-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--knowledge-row-border);
+  background: var(--knowledge-row-bg);
+}
+
+.knowledge-path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-xs);
+}
+
+.knowledge-missing-badge {
+  padding: 2px 7px;
+  border-radius: var(--radius-full);
+  background: var(--knowledge-missing-bg);
+  border: 1px solid var(--knowledge-missing-border);
+  color: var(--knowledge-missing-text);
+  font-size: 11px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.knowledge-row-actions {
+  display: flex;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.checkbox-field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.inline-confirm-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--danger-border);
+  background: var(--danger-soft);
+  font-size: var(--fs-xs);
+}
+
+.danger-btn {
+  background: var(--danger);
+  color: #ffffff;
+  border-color: var(--danger);
+}
+
+.shortcut-conflict-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--shortcut-warn-border);
+  background: var(--shortcut-warn-bg);
+  color: var(--shortcut-warn-text);
+  font-size: var(--fs-xs);
+}
+
+.privacy-tier-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--privacy-card-border);
+  background: var(--privacy-card-bg);
+}
+
+.privacy-tier-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.privacy-badge {
+  padding: 2px 8px;
+  border-radius: var(--radius-full);
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.privacy-badge--step {
+  background: var(--privacy-step-badge-bg);
+  color: var(--privacy-step-badge-text);
+}
+
+.privacy-badge--local {
+  background: var(--privacy-local-badge-bg);
+  color: var(--privacy-local-badge-text);
+}
+
+.privacy-badge--cloud {
+  background: var(--privacy-cloud-badge-bg);
+  color: var(--privacy-cloud-badge-text);
+}

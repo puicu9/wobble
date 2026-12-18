@@ -1,11 +1,16 @@
 import { emit, listen } from "@tauri-apps/api/event";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { open } from "@tauri-apps/plugin-dialog";
 import { setresolvedlang, t, type I18nKey } from "../shared/i18n";
 import {
   appendnotetofile,
   askpetai,
+  askpetaistream,
+  cancelpetai,
   capturescreen,
   compresspngtojpeg,
+  deletechatsession,
   extractactionitems,
   getaisettings,
   getentitlement,
@@ -16,37 +21,58 @@ import {
   getpomodorostate,
   gettodos,
   hidepetbubble,
+  listchatsessions,
+  openlocalsource,
   opennotelocation,
   openregionselector,
   opensettingswindow,
   pausepomodoro,
+  readattachmentfile,
   resetpomodoro,
+  saveaisettings,
+  savechatsession,
   savetodos,
+  takependingquickclipboardax,
   sendnotetowebhook,
   setclipboardtext,
+  getclipboardtext,
   setpetbubblepinned,
   setpetbubblesidepanel,
   setpetbubblesize,
   startpomodoro,
   starttrial,
+  toggleghostmode,
   togglepause,
   togglespotlight,
-  toggleghostmode,
-  type AiResponse,
+  type AiProvider,
   type AiRole,
-  type AiSettings,
+  type AiSettingsUpdateInput,
+  type AiSettingsView,
+  type AiStreamChunkPayload,
+  type AiStreamDonePayload,
+  type AiStreamErrorPayload,
   type CaptureResult,
+  type ChatAttachment,
+  type ChatMessageRecord,
+  type ChatSession,
+  type ChatSessionsStore,
   type ChatTurn,
   type CustomSkill,
+  type DiagnosisKind,
   type DroppedPetPayload,
   type EntitlementInfo,
   type LanguageInfo,
   type NotePreviewData,
   type PomodoroSnapshot,
+  type ProviderConfigUpdateInput,
+  type QuickClipboardAxPayload,
   type RecentNoteItem,
+  type SourceCitation,
   type TodoItem,
 } from "../shared/settings";
 import { rendersafemarkdown } from "./markdown";
+import { isremotecloudprovider, masksecrets, scanforsecrets } from "./secret-guard";
+import { buildslashcommands, filterslashcommands, type SlashCommandItem } from "./slash-palette";
 
 interface PomodoroCompletePayload {
   completed_phase: "focus" | "break";
@@ -55,14 +81,49 @@ interface PomodoroCompletePayload {
 }
 
 interface ChatMessageItem {
+  id: string;
   role: "user" | "assistant";
   content: string;
+  created_at: number;
   targetTitle?: string | null;
-  aiRole?: AiRole;
+  aiRole?: AiRole | string | null;
+  provider?: string | null;
+  model?: string | null;
+  aborted?: boolean;
+  streaming?: boolean;
+  sources?: SourceCitation[];
+  attachmentNames?: string[];
 }
 
-const MAX_CHAT_MESSAGES = 12; // 최대 6턴 (사용자 6 + AI 6)
+interface SubmissionSnapshot {
+  mode: string;
+  prompt?: string;
+  include_screen?: boolean;
+  use_clipboard?: boolean;
+  imageBase64?: string;
+  targetTitle?: string;
+  ai_role?: AiRole | string;
+  custom_prompt?: string;
+  userDisplay?: string;
+  attachments: ChatAttachment[];
+  rawInputText: string;
+  pendingCapture: CaptureResult | null;
+  attachScreenState: boolean;
+}
+
+const MAX_CHAT_MESSAGES = 12; // LLM 전송 다턴 맥락 최대 6턴
+const MAX_SESSION_MESSAGES = 60;
+const DEFAULT_BUBBLE_W = 400;
+const DEFAULT_BUBBLE_H = 520;
 const PRO_ROLES: ReadonlySet<AiRole> = new Set(["dev", "writer", "tutor", "coach"]);
+const PROVIDER_ORDER: AiProvider[] = ["gemini", "openai", "claude", "ollama", "openai_compat"];
+const PROVIDER_DEFAULT_MODELS: Record<AiProvider, string> = {
+  gemini: "gemini-2.5-flash",
+  openai: "gpt-4o-mini",
+  claude: "claude-3-5-haiku-latest",
+  ollama: "llama3.2-vision",
+  openai_compat: "gpt-4o-mini",
+};
 const ROLE_LABEL_KEYS: Record<AiRole, I18nKey> = {
   general: "role_general",
   dev: "role_dev",
@@ -75,11 +136,29 @@ const bubblerootel = document.getElementById("bubble-root") as HTMLElement;
 const bubblecardel = document.getElementById("bubble-card") as HTMLElement;
 const topbarel = document.querySelector(".bubble-topbar") as HTMLElement | null;
 const titleel = document.getElementById("bubble-title") as HTMLElement;
+const draggripel = document.getElementById("bubble-drag-grip") as HTMLElement;
 const bubblestatuspill = document.getElementById("bubble-status-pill") as HTMLElement;
+const modelswitcherbtn = document.getElementById("btn-model-switcher") as HTMLButtonElement;
+const modelswitcherdot = document.getElementById("model-switcher-dot") as HTMLElement;
+const modelswitcherlabel = document.getElementById("model-switcher-label") as HTMLElement;
+const modelpopoverel = document.getElementById("model-switcher-popover") as HTMLElement;
+
+const menubarel = document.getElementById("bubble-menubar") as HTMLElement;
+const sessionswitcherbtn = document.getElementById("btn-session-switcher") as HTMLButtonElement;
+const sessionswitchertitle = document.getElementById("session-switcher-title") as HTMLElement;
+const sessionswitchercount = document.getElementById("session-switcher-count") as HTMLElement;
+const sessionpopoverel = document.getElementById("session-menu-popover") as HTMLElement;
+const sessionsearchinput = document.getElementById("session-search-input") as HTMLInputElement;
+const sessionlistel = document.getElementById("session-list") as HTMLElement;
+const sessionfooterel = document.getElementById("session-popover-footer") as HTMLElement;
+
 const newchatbtn = document.getElementById("btn-new-chat") as HTMLButtonElement;
 const quicknotepanelbtn = document.getElementById("quick-note-panel") as HTMLButtonElement;
+const quicknotelabel = document.getElementById("quick-note-label") as HTMLElement;
 const focuschatbtn = document.getElementById("btn-focus-chat") as HTMLButtonElement;
+const focuschatlabel = document.getElementById("focus-chat-label") as HTMLElement;
 const quickghostbtn = document.getElementById("quick-ghost") as HTMLButtonElement;
+const quickghostlabel = document.getElementById("quick-ghost-label") as HTMLElement;
 const bubbletoolscollapsible = document.getElementById("bubble-tools-collapsible") as HTMLElement;
 const bubbletailel = document.getElementById("bubble-tail") as HTMLElement;
 const quickresizetogglebtn = document.getElementById("quick-resize-toggle") as HTMLButtonElement;
@@ -99,6 +178,11 @@ const wellnessbarel = document.getElementById("wellness-alert-bar") as HTMLEleme
 const wellnessmsgel = document.getElementById("wellness-alert-msg") as HTMLElement;
 const wellnessokbtn = document.getElementById("btn-wellness-ok") as HTMLButtonElement;
 const wellnesssnoozebtn = document.getElementById("btn-wellness-snooze") as HTMLButtonElement;
+
+const briefingalertbar = document.getElementById("briefing-alert-bar") as HTMLElement;
+const briefingmsgel = document.getElementById("briefing-alert-msg") as HTMLElement;
+const briefingnowbtn = document.getElementById("btn-briefing-now") as HTMLButtonElement;
+const briefingdismissbtn = document.getElementById("btn-briefing-dismiss") as HTMLButtonElement;
 
 const captureregionbtn = document.getElementById("btn-capture-region") as HTMLButtonElement;
 const capturecurrentbtn = document.getElementById("btn-capture-current") as HTMLButtonElement;
@@ -122,12 +206,13 @@ const customskillsel = document.getElementById("custom-skill-chips") as HTMLElem
 const todotogglebtn = document.getElementById("todo-toggle-btn") as HTMLButtonElement;
 const todotitlelabel = document.getElementById("todo-title-label") as HTMLElement;
 const todocountpill = document.getElementById("todo-count-pill") as HTMLElement;
-const todosummarybtn = document.getElementById("btn-todo-summary") as HTMLButtonElement;
+const dailybriefingbtn = document.getElementById("btn-daily-briefing") as HTMLButtonElement;
 const todobodyel = document.getElementById("todo-drawer-body") as HTMLElement;
 const todoaddform = document.getElementById("todo-add-form") as HTMLFormElement;
 const todoinput = document.getElementById("todo-input") as HTMLInputElement;
 const todoaddbtn = document.getElementById("btn-todo-add") as HTMLButtonElement;
 const todolistel = document.getElementById("todo-list") as HTMLUListElement;
+const todocleardonebtn = document.getElementById("btn-todo-clear-done") as HTMLButtonElement;
 
 const responseel = document.getElementById("bubble-response") as HTMLElement;
 const probannerel = document.getElementById("bubble-pro-banner") as HTMLElement;
@@ -143,28 +228,63 @@ const loadingel = document.getElementById("bubble-loading") as HTMLElement;
 const thinkinglabelel = document.getElementById("label-thinking") as HTMLElement;
 const errorel = document.getElementById("bubble-error") as HTMLElement;
 const errortitleel = document.getElementById("bubble-error-title") as HTMLElement;
+const errordiagcodeel = document.getElementById("bubble-error-diag-code") as HTMLElement;
 const errordescel = document.getElementById("bubble-error-desc") as HTMLElement;
+const errorretrybtn = document.getElementById("btn-error-retry") as HTMLButtonElement;
 const errorsettingsbtn = document.getElementById("btn-error-settings") as HTMLButtonElement;
 const toastel = document.getElementById("bubble-toast") as HTMLElement;
 
+const secretguardbar = document.getElementById("secret-guard-bar") as HTMLElement;
+const secretguardtitle = document.getElementById("secret-guard-title") as HTMLElement;
+const secretguardsample = document.getElementById("secret-guard-sample") as HTMLElement;
+const secretguarddesc = document.getElementById("secret-guard-desc") as HTMLElement;
+const secretmasksendbtn = document.getElementById("btn-secret-mask-send") as HTMLButtonElement;
+const secretrawsendbtn = document.getElementById("btn-secret-raw-send") as HTMLButtonElement;
+const secretcancelbtn = document.getElementById("btn-secret-cancel") as HTMLButtonElement;
+
+const slashpaletteel = document.getElementById("slash-palette") as HTMLElement;
+const attachchipbarel = document.getElementById("attachment-chip-bar") as HTMLElement;
+
 const formel = document.getElementById("bubble-form") as HTMLFormElement;
 const attachbtn = document.getElementById("btn-attach-screen") as HTMLButtonElement;
-const attachnotesbtn = document.getElementById("btn-attach-notes") as HTMLButtonElement;
+const attachfilebtn = document.getElementById("btn-attach-file") as HTMLButtonElement;
+const attachknowledgebtn = document.getElementById("btn-attach-knowledge") as HTMLButtonElement;
 const promptinput = document.getElementById("bubble-prompt-input") as HTMLTextAreaElement;
 const sendbtn = document.getElementById("btn-send") as HTMLButtonElement;
+const stopbtn = document.getElementById("btn-stop") as HTMLButtonElement;
+
+const dropoverlayel = document.getElementById("bubble-drop-overlay") as HTMLElement;
+const dropoverlaytitle = document.getElementById("drop-overlay-title") as HTMLElement;
+const dropoverlaydesc = document.getElementById("drop-overlay-desc") as HTMLElement;
+const dropoverlayslots = document.getElementById("drop-overlay-slots") as HTMLElement;
 
 let ispinned = false;
 let ispaused = false;
 let attachscreen = false;
-let attachnotes = false;
+let attachknowledge = false;
 let busy = false;
+let isstreaming = false;
+let activerequestid: string | null = null;
+let hasfirstchunk = false;
 let ispro = false;
 let cantrial = true;
 let selectedrole: AiRole = "general";
 let customskills: CustomSkill[] = [];
+let currentaisettings: AiSettingsView | null = null;
 let todos: TodoItem[] = [];
+let editingtodoid: string | null = null;
 let messages: ChatMessageItem[] = [];
+let attachments: ChatAttachment[] = [];
 let pendingcapture: CaptureResult | null = null;
+let lastsubmission: SubmissionSnapshot | null = null;
+let pendingsecretsubmission: SubmissionSnapshot | null = null;
+
+let sessionsstore: ChatSessionsStore = { version: 1, active_session_id: null, sessions: [] };
+let activesessionid: string | null = null;
+
+let slashitems: SlashCommandItem[] = [];
+let slashactiveidx = 0;
+
 let wellnesstimer: number | undefined;
 let wellnesssnoozetimer: number | undefined;
 let toasttimer: number | undefined;
@@ -193,6 +313,14 @@ function formatmmss(secs: number): string {
   return `${m}:${s}`;
 }
 
+/** 바이트 크기를 읽기 쉬운 문자열로 포맷한다. */
+function formatbytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes}B`;
+  const kb = Math.round(bytes / 1024);
+  if (kb < 1024) return `${kb}KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)}MB`;
+}
+
 /** 다중 줄 textarea 높이를 내용에 맞게 30px~88px 사이로 자동 조절한다. */
 function resizeinput(): void {
   promptinput.style.height = "auto";
@@ -216,14 +344,14 @@ function setpendingcapture(cap: CaptureResult | null): void {
   }
 }
 
-/** S-6 미니 토스트 표시 */
-function showminitoast(text: string): void {
+/** 미니 토스트 표시 */
+function showminitoast(text: string, durationMs = 2400): void {
   window.clearTimeout(toasttimer);
   toastel.textContent = text;
   toastel.hidden = false;
   toasttimer = window.setTimeout(() => {
     toastel.hidden = true;
-  }, 3000);
+  }, durationMs);
 }
 
 /** E10 비파괴 Pro 전환 배너 표시 */
@@ -235,6 +363,416 @@ function showprobanner(): void {
   prosettingsbtn.textContent = t("e10_action_pro");
   probannerel.hidden = false;
   responseel.scrollTop = 0;
+}
+
+/** 프로바이더 표시 이름 */
+function providerdisplayname(provider: AiProvider): string {
+  switch (provider) {
+    case "gemini":
+      return t("ai_provider_gemini");
+    case "openai":
+      return t("ai_provider_openai");
+    case "claude":
+      return t("ai_provider_claude");
+    case "ollama":
+      return t("ai_provider_ollama");
+    case "openai_compat":
+      return t("ai_provider_openai_compat");
+  }
+}
+
+/** 프로바이더가 사용 가능하도록 설정되었는지 확인 */
+function isproviderconfigured(ai: AiSettingsView, p: AiProvider): boolean {
+  const cfg = ai.provider_configs?.[p];
+  if (!cfg) return false;
+  if (p === "ollama") return Boolean(cfg.base_url?.trim());
+  if (p === "openai_compat") return Boolean(cfg.base_url?.trim());
+  return Boolean(cfg.has_api_key);
+}
+
+/** 상단 빠른 모델 전환 배지 갱신 */
+function rendermodelswitcherpill(): void {
+  if (!currentaisettings) return;
+  const p = currentaisettings.provider;
+  const cfg = currentaisettings.provider_configs?.[p];
+  const configured = isproviderconfigured(currentaisettings, p);
+  const kind = !configured
+    ? "unconfigured"
+    : p === "ollama"
+      ? "local"
+      : p === "openai_compat"
+        ? "compat"
+        : "cloud";
+  modelswitcherdot.dataset.kind = kind;
+  const modelName = cfg?.model?.trim() || PROVIDER_DEFAULT_MODELS[p] || providerdisplayname(p);
+  modelswitcherlabel.textContent = configured ? modelName : `${providerdisplayname(p)} · ${t("model_unconfigured")}`;
+}
+
+/** V3 빠른 모델 전환 팝오버 렌더링 */
+function rendermodelpopover(): void {
+  modelpopoverel.replaceChildren();
+  if (!currentaisettings) return;
+
+  const anyConfigured = PROVIDER_ORDER.some((p) => isproviderconfigured(currentaisettings!, p));
+  if (!anyConfigured) {
+    const empty = document.createElement("p");
+    empty.className = "session-empty-note";
+    empty.textContent = t("model_empty_state");
+    modelpopoverel.append(empty);
+  }
+
+  for (const p of PROVIDER_ORDER) {
+    const cfg = currentaisettings.provider_configs?.[p];
+    const configured = isproviderconfigured(currentaisettings, p);
+    const active = currentaisettings.provider === p;
+
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `model-option${configured ? "" : " is-unconfigured"}`;
+    btn.setAttribute("role", "option");
+    btn.setAttribute("aria-selected", String(active));
+
+    const left = document.createElement("div");
+    left.className = "model-option-main";
+
+    const dot = document.createElement("span");
+    dot.className = "model-dot";
+    dot.dataset.kind = !configured
+      ? "unconfigured"
+      : p === "ollama"
+        ? "local"
+        : p === "openai_compat"
+          ? "compat"
+          : "cloud";
+
+    const name = document.createElement("span");
+    name.className = "model-option-name";
+    name.textContent = providerdisplayname(p);
+
+    const sub = document.createElement("span");
+    sub.className = "model-option-sub mono";
+    sub.textContent = cfg?.model?.trim() || PROVIDER_DEFAULT_MODELS[p];
+
+    left.append(dot, name, sub);
+
+    const badge = document.createElement("span");
+    badge.className = "model-option-badge";
+    badge.textContent = !configured
+      ? t("model_unconfigured")
+      : p === "ollama"
+        ? t("model_local_badge")
+        : p === "openai_compat"
+          ? t("model_compat_badge")
+          : t("model_cloud_badge");
+
+    btn.append(left, badge);
+    btn.addEventListener("click", async () => {
+      closeallpopovers();
+      if (!configured) {
+        void opensettingstab("ai");
+        return;
+      }
+      if (!currentaisettings || currentaisettings.provider === p) return;
+      try {
+        const update = buildaiupdatefromview(currentaisettings, p);
+        const saved = await saveaisettings(update);
+        applyaisettingsstate(saved);
+      } catch (err) {
+        showerror(err);
+      }
+    });
+    modelpopoverel.append(btn);
+  }
+
+  const footerBtn = document.createElement("button");
+  footerBtn.type = "button";
+  footerBtn.className = "popover-footer-btn";
+  footerBtn.textContent = t("btn_open_provider_settings");
+  footerBtn.addEventListener("click", () => {
+    closeallpopovers();
+    void opensettingstab("ai");
+  });
+  modelpopoverel.append(footerBtn);
+}
+
+/** AiSettingsView에서 프로바이더만 교체한 AiSettingsUpdateInput 생성 (기존 키 보존) */
+function buildaiupdatefromview(view: AiSettingsView, nextProvider: AiProvider): AiSettingsUpdateInput {
+  const configs = {} as Record<AiProvider, ProviderConfigUpdateInput>;
+  for (const p of PROVIDER_ORDER) {
+    const slot = view.provider_configs?.[p];
+    configs[p] = {
+      api_key_update: null,
+      clear_api_key: false,
+      model: slot?.model ?? "",
+      base_url: slot?.base_url ?? (p === "ollama" ? "http://localhost:11434" : ""),
+    };
+  }
+  return {
+    provider: nextProvider,
+    provider_configs: configs,
+    bubble_shortcut: view.bubble_shortcut,
+    ghost_shortcut: view.ghost_shortcut,
+    ghost_opacity: view.ghost_opacity,
+    quick_clipboard_shortcut: view.quick_clipboard_shortcut,
+    quick_clipboard_action: view.quick_clipboard_action,
+    note_file_path: view.note_file_path,
+    webhook_url: view.webhook_url,
+    daily_briefing_time: view.daily_briefing_time,
+    knowledge_folders: view.knowledge_folders,
+    save_chat_history: view.save_chat_history,
+    ai_role: view.ai_role,
+    custom_skills: view.custom_skills,
+  };
+}
+
+/** 세션 버튼 라벨 갱신 */
+function rendersessionswitcherpill(): void {
+  const current = sessionsstore.sessions.find((s) => s.id === activesessionid);
+  const rawTitle = current?.title?.trim() || t("bubble_btn_new_chat");
+  sessionswitchertitle.textContent = rawTitle.length > 14 ? `${rawTitle.slice(0, 14)}…` : rawTitle;
+  const maxLabel = ispro ? 20 : 1;
+  sessionswitchercount.textContent = `${sessionsstore.sessions.length}/${maxLabel}`;
+}
+
+/** V2 다중 세션 드롭다운 렌더링 */
+function rendersessionpopover(): void {
+  sessionlistel.replaceChildren();
+  const query = sessionsearchinput.value.trim().toLowerCase();
+  const list = query
+    ? sessionsstore.sessions.filter(
+        (s) =>
+          s.title.toLowerCase().includes(query) ||
+          s.messages.some((m) => m.content.toLowerCase().includes(query)),
+      )
+    : sessionsstore.sessions;
+
+  if (currentaisettings && !currentaisettings.save_chat_history) {
+    const notice = document.createElement("p");
+    notice.className = "session-empty-note";
+    notice.textContent = t("session_save_off_notice");
+    sessionlistel.append(notice);
+  } else if (list.length === 0) {
+    const empty = document.createElement("p");
+    empty.className = "session-empty-note";
+    empty.textContent = query ? t("session_search_empty") : t("session_empty");
+    sessionlistel.append(empty);
+  } else {
+    for (const sess of list) {
+      const row = document.createElement("div");
+      row.className = "session-item";
+      row.setAttribute("role", "option");
+      row.setAttribute("aria-selected", String(sess.id === activesessionid));
+
+      const selectBtn = document.createElement("button");
+      selectBtn.type = "button";
+      selectBtn.className = "session-item-btn";
+      const titleEl = document.createElement("span");
+      titleEl.className = "session-item-title";
+      titleEl.textContent = sess.title || t("bubble_btn_new_chat");
+      const metaEl = document.createElement("span");
+      metaEl.className = "session-item-meta";
+      metaEl.textContent = t("session_msg_count", { count: sess.messages.length });
+      selectBtn.append(titleEl, metaEl);
+      selectBtn.addEventListener("click", () => {
+        loadsessionintoui(sess);
+        closeallpopovers();
+      });
+
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "session-del-btn";
+      delBtn.textContent = "🗑";
+      delBtn.setAttribute("aria-label", t("session_delete_aria", { title: sess.title }));
+      delBtn.addEventListener("click", async (ev) => {
+        ev.stopPropagation();
+        try {
+          sessionsstore = await deletechatsession(sess.id);
+          if (activesessionid === sess.id) {
+            const next = sessionsstore.sessions[0] ?? null;
+            if (next) loadsessionintoui(next);
+            else startnewemptysession();
+          }
+          rendersessionswitcherpill();
+          rendersessionpopover();
+        } catch (err) {
+          showerror(err);
+        }
+      });
+
+      row.append(selectBtn, delBtn);
+      sessionlistel.append(row);
+    }
+  }
+
+  if (!ispro) {
+    sessionfooterel.textContent = t("session_free_footer");
+    sessionfooterel.hidden = false;
+  } else {
+    sessionfooterel.hidden = true;
+  }
+}
+
+/** 세션 데이터를 현재 스레드에 로드 */
+function loadsessionintoui(sess: ChatSession): void {
+  activesessionid = sess.id;
+  messages = sess.messages.map((m) => ({
+    id: m.id,
+    role: m.role,
+    content: m.content,
+    created_at: m.created_at,
+    targetTitle: m.target_title ?? null,
+    aiRole: m.ai_role ?? null,
+    provider: m.provider ?? null,
+    model: m.model ?? null,
+    aborted: Boolean(m.aborted),
+    sources: m.sources ?? [],
+    attachmentNames: m.attachment_names ?? [],
+  }));
+  rendersessionswitcherpill();
+  renderchatthread();
+}
+
+/** 새 빈 대화 시작 (기존 세션은 디스크 보존) */
+function startnewemptysession(): void {
+  activesessionid = null;
+  messages = [];
+  errorel.hidden = true;
+  rendersessionswitcherpill();
+  renderchatthread();
+}
+
+/** P15: 비저장 안내 토스트를 이미 띄운 세션 ID (세션당 1회) */
+const skipsavenoticedsessions = new Set<string>();
+
+/** 현재 스레드를 백엔드 chat_sessions.json에 저장 */
+async function persistactivesession(): Promise<void> {
+  if (messages.length === 0) return;
+  if (currentaisettings && !currentaisettings.save_chat_history) return;
+  const nowSec = Math.floor(Date.now() / 1000);
+  const firstUser = messages.find((m) => m.role === "user")?.content?.trim() || "";
+  const title = (firstUser || messages[0]?.content?.trim() || t("bubble_btn_new_chat")).slice(0, 40);
+  const id = activesessionid ?? `sess_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  activesessionid = id;
+
+  const existing = sessionsstore.sessions.find((s) => s.id === id);
+  const sessionPayload: ChatSession = {
+    id,
+    title,
+    created_at: existing?.created_at ?? nowSec,
+    updated_at: nowSec,
+    messages: messages.slice(-MAX_SESSION_MESSAGES).map<ChatMessageRecord>((m) => ({
+      id: m.id,
+      role: m.role,
+      content: m.content,
+      created_at: m.created_at,
+      target_title: m.targetTitle ?? null,
+      ai_role: m.aiRole ?? null,
+      provider: m.provider ?? null,
+      model: m.model ?? null,
+      aborted: Boolean(m.aborted),
+      sources: m.sources ?? [],
+      attachment_names: m.attachmentNames ?? [],
+    })),
+  };
+
+  try {
+    sessionsstore = await savechatsession(sessionPayload, true);
+    // P15: 비Pro가 Pro 20세션 만석에서 새 대화를 저장하려 한 경우 세션당 1회 안내
+    if (sessionsstore.skipped_save_non_destructive === true && !skipsavenoticedsessions.has(id)) {
+      skipsavenoticedsessions.add(id);
+      showminitoast(t("s11_session_not_saved_pro_full"), 3200);
+    }
+    rendersessionswitcherpill();
+  } catch {
+    // 저장 실패 시 메모리 스레드는 유지
+  }
+}
+
+/** 열린 모든 팝오버 닫기 */
+function closeallpopovers(): void {
+  slashpaletteel.hidden = true;
+  promptinput.setAttribute("aria-activedescendant", "");
+  sessionpopoverel.hidden = true;
+  sessionswitcherbtn.setAttribute("aria-expanded", "false");
+  modelpopoverel.hidden = true;
+  modelswitcherbtn.setAttribute("aria-expanded", "false");
+}
+
+/** 첨부 칩 바 렌더링 */
+function renderattachmentchips(): void {
+  attachchipbarel.replaceChildren();
+  if (attachments.length === 0) {
+    attachchipbarel.hidden = true;
+    return;
+  }
+  attachchipbarel.hidden = false;
+
+  attachments.forEach((att, idx) => {
+    const chip = document.createElement("span");
+    chip.className = "attach-chip";
+    chip.dataset.kind = att.kind;
+
+    const icon = att.kind === "clipboard" ? "📋" : att.kind === "image" ? "🖼" : "📄";
+    const iconSpan = document.createElement("span");
+    iconSpan.setAttribute("aria-hidden", "true");
+    iconSpan.textContent = icon;
+
+    const nameSpan = document.createElement("span");
+    nameSpan.className = "attach-chip-name";
+    nameSpan.textContent = att.name;
+
+    const metaSpan = document.createElement("span");
+    metaSpan.className = "attach-chip-meta mono";
+    metaSpan.textContent =
+      att.kind === "clipboard"
+        ? `(${att.text_content?.length ?? att.size_bytes})`
+        : `(${formatbytes(att.size_bytes)})`;
+
+    const rmBtn = document.createElement("button");
+    rmBtn.type = "button";
+    rmBtn.className = "attach-chip-remove";
+    rmBtn.textContent = "×";
+    rmBtn.setAttribute("aria-label", t("attach_remove_aria", { name: att.name }));
+    rmBtn.addEventListener("click", () => {
+      attachments.splice(idx, 1);
+      renderattachmentchips();
+    });
+
+    chip.append(iconSpan, nameSpan, metaSpan, rmBtn);
+    attachchipbarel.append(chip);
+  });
+}
+
+/** 첨부 항목 추가 (Free 1개 / Pro 3개 제한) */
+function tryaddattachment(att: ChatAttachment): boolean {
+  const maxAllowed = ispro ? 3 : 1;
+  if (attachments.length >= maxAllowed) {
+    if (!ispro) {
+      showprobanner();
+    } else {
+      showerror("E23:ATTACHMENTS_MAX_3");
+    }
+    return false;
+  }
+  attachments.push(att);
+  renderattachmentchips();
+  return true;
+}
+
+/** 파일 경로로 첨부 읽기 */
+async function attachfilepath(path: string): Promise<void> {
+  const maxAllowed = ispro ? 3 : 1;
+  if (attachments.length >= maxAllowed) {
+    if (!ispro) showprobanner();
+    else showerror("E23:ATTACHMENTS_MAX_3");
+    return;
+  }
+  try {
+    const att = await readattachmentfile(path);
+    tryaddattachment(att);
+  } catch (err) {
+    showerror(err);
+  }
 }
 
 /** 역할 선택기 활성 상태 렌더링 */
@@ -289,15 +827,24 @@ function rendercustomskills(): void {
   }
 }
 
-/** Quick Todo 목록 및 카운트 렌더링 */
+/** Quick Todo 목록 및 카운트 렌더링 (인라인 수정 & 완료 비우기 포함) */
 function rendertodos(): void {
   const donecount = todos.filter((item) => item.done).length;
   todocountpill.textContent =
     todos.length === 0
       ? t("bubble_todo_empty_count")
       : t("bubble_todo_count", { done: donecount, total: todos.length });
+  todocleardonebtn.disabled = donecount === 0;
 
   todolistel.replaceChildren();
+  if (todos.length === 0) {
+    const emptyLi = document.createElement("li");
+    emptyLi.className = "todo-empty-msg";
+    emptyLi.textContent = t("todo_empty_list");
+    todolistel.append(emptyLi);
+    return;
+  }
+
   for (const item of todos) {
     const li = document.createElement("li");
     li.className = "todo-item";
@@ -314,9 +861,97 @@ function rendertodos(): void {
       void committodos(next);
     });
 
+    if (editingtodoid === item.id) {
+      const editInput = document.createElement("input");
+      editInput.type = "text";
+      editInput.className = "todo-edit-input";
+      editInput.maxLength = 120;
+      editInput.value = item.text;
+      editInput.setAttribute("aria-label", t("todo_edit_aria"));
+
+      const saveEdit = () => {
+        const trimmed = editInput.value.trim();
+        editingtodoid = null;
+        if (!trimmed) {
+          editInput.setAttribute("aria-invalid", "true");
+          showerror("E19:TODO_EMPTY");
+          rendertodos();
+          return;
+        }
+        if (trimmed === item.text) {
+          rendertodos();
+          return;
+        }
+        const next = todos.map((entry) =>
+          entry.id === item.id ? { ...entry, text: trimmed } : entry,
+        );
+        void committodos(next);
+      };
+
+      editInput.addEventListener("keydown", (e) => {
+        if (e.isComposing || e.keyCode === 229) return;
+        if (e.key === "Enter") {
+          e.preventDefault();
+          saveEdit();
+        } else if (e.key === "Escape") {
+          // ①~③ 단계(스트리밍·E24·팝오버)가 우선이므로 전역 Esc 핸들러로 넘긴다 (V34)
+          if (
+            isstreaming ||
+            !secretguardbar.hidden ||
+            !slashpaletteel.hidden ||
+            !sessionpopoverel.hidden ||
+            !modelpopoverel.hidden
+          ) {
+            return;
+          }
+          e.preventDefault();
+          e.stopPropagation();
+          editingtodoid = null;
+          rendertodos();
+        }
+      });
+      editInput.addEventListener("blur", () => {
+        if (editingtodoid === item.id) {
+          editingtodoid = null;
+          rendertodos();
+        }
+      });
+
+      li.append(checkbox, editInput);
+      todolistel.append(li);
+      window.requestAnimationFrame(() => {
+        editInput.focus();
+        editInput.select();
+      });
+      continue;
+    }
+
     const span = document.createElement("span");
     span.className = "todo-item-text";
     span.textContent = item.text;
+    span.addEventListener("dblclick", () => {
+      if (!ispro) {
+        showprobanner();
+        return;
+      }
+      editingtodoid = item.id;
+      rendertodos();
+    });
+
+    const editbtn = document.createElement("button");
+    editbtn.type = "button";
+    editbtn.className = "todo-edit-btn";
+    editbtn.textContent = "✎";
+    editbtn.title = t("todo_edit_btn_title");
+    editbtn.setAttribute("aria-label", t("todo_edit_aria"));
+    editbtn.addEventListener("click", () => {
+      if (!ispro) {
+        showprobanner();
+        return;
+      }
+      editingtodoid = item.id;
+      rendertodos();
+    });
 
     const delbtn = document.createElement("button");
     delbtn.type = "button";
@@ -328,7 +963,7 @@ function rendertodos(): void {
       void committodos(next);
     });
 
-    li.append(checkbox, span, delbtn);
+    li.append(checkbox, span, editbtn, delbtn);
     todolistel.append(li);
   }
 }
@@ -340,12 +975,10 @@ async function committodos(next: TodoItem[]): Promise<void> {
     todos = saved;
     rendertodos();
   } catch (err) {
-    rendertodos(); // UI를 기존 상태로 되돌림
+    rendertodos();
     const msg = err instanceof Error ? err.message : String(err);
     if (msg.startsWith("E10:")) {
       showprobanner();
-    } else if (msg.startsWith("E19:")) {
-      showerror(err);
     } else {
       showerror(err);
     }
@@ -378,6 +1011,18 @@ function renderchatthread(): void {
       const body = document.createElement("div");
       body.textContent = msg.content;
       card.append(head, body);
+
+      if (msg.attachmentNames && msg.attachmentNames.length > 0) {
+        const attRow = document.createElement("div");
+        attRow.className = "msg-sources-row";
+        for (const name of msg.attachmentNames) {
+          const b = document.createElement("span");
+          b.className = "source-badge";
+          b.textContent = `📎 ${name}`;
+          attRow.append(b);
+        }
+        card.append(attRow);
+      }
     } else {
       const head = document.createElement("div");
       head.className = "chat-msg-head";
@@ -389,7 +1034,7 @@ function renderchatthread(): void {
       if (msg.aiRole && msg.aiRole in ROLE_LABEL_KEYS) {
         const rolebadge = document.createElement("span");
         rolebadge.className = "chat-role-badge";
-        rolebadge.textContent = t(ROLE_LABEL_KEYS[msg.aiRole]);
+        rolebadge.textContent = t(ROLE_LABEL_KEYS[msg.aiRole as AiRole]);
         head.append(rolebadge);
       }
 
@@ -400,95 +1045,151 @@ function renderchatthread(): void {
         head.append(targetbadge);
       }
 
-      const donebadge = document.createElement("span");
-      donebadge.className = "chat-done-badge";
-      donebadge.textContent = "✓ 완료";
-      head.append(donebadge);
+      if (msg.aborted) {
+        const abortbadge = document.createElement("span");
+        abortbadge.className = "msg-aborted-badge";
+        abortbadge.textContent = t("badge_aborted");
+        head.append(abortbadge);
+      } else if (!msg.streaming) {
+        const donebadge = document.createElement("span");
+        donebadge.className = "chat-done-badge";
+        donebadge.textContent = t("bubble_msg_done_badge");
+        head.append(donebadge);
+      }
 
       const mdbody = document.createElement("div");
       rendersafemarkdown(mdbody, msg.content);
+      if (msg.streaming) {
+        const cursor = document.createElement("span");
+        cursor.className = "stream-cursor";
+        cursor.setAttribute("aria-hidden", "true");
+        mdbody.append(cursor);
+      }
 
-      const actions = document.createElement("div");
-      actions.className = "chat-msg-actions";
+      card.append(head, mdbody);
 
-      const copybtn = document.createElement("button");
-      copybtn.type = "button";
-      copybtn.className = "copy-btn";
-      copybtn.textContent = t("bubble_btn_copy");
-      copybtn.addEventListener("click", () => {
-        void setclipboardtext(msg.content).then(() => {
-          copybtn.textContent = t("bubble_copied");
-          window.setTimeout(() => {
-            copybtn.textContent = t("bubble_btn_copy");
-          }, 1500);
-        });
-      });
-
-      const notebtn = document.createElement("button");
-      notebtn.type = "button";
-      notebtn.className = "copy-btn";
-      notebtn.textContent = t("bubble_btn_save_note");
-      notebtn.addEventListener("click", () => {
-        void opennotepreview({
-          title: msg.targetTitle || extractdefaultnotetitle(msg.content),
-          content: msg.content,
-        });
-      });
-
-      const todobtn = document.createElement("button");
-      todobtn.type = "button";
-      todobtn.className = "copy-btn";
-      todobtn.textContent = "✅ 할 일 추출";
-      todobtn.addEventListener("click", async () => {
-        todobtn.disabled = true;
-        try {
-          const extracted = await extractactionitems(msg.content);
-          const existing = new Set(todos.map((item) => item.text.trim().toLowerCase()));
-          const added: TodoItem[] = [];
-          for (const text of extracted) {
-            if (todos.length + added.length >= 30) break;
-            if (!existing.has(text.trim().toLowerCase())) {
-              existing.add(text.trim().toLowerCase());
-              added.push({
-                id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-                text,
-                done: false,
-              });
-            }
+      // 참고 출처 배지 (F39)
+      if (!msg.streaming && msg.sources && msg.sources.length > 0) {
+        const srcRow = document.createElement("div");
+        srcRow.className = "msg-sources-row";
+        for (const src of msg.sources) {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "source-badge";
+          const icon = src.kind === "note" ? "📝" : "📎";
+          btn.textContent = `${icon} ${t("source_ref_prefix")} ${src.label}`;
+          if (src.file_path) {
+            btn.title = t("source_open_title", { path: src.file_path });
+            btn.addEventListener("click", () => {
+              void openlocalsource(src.file_path!).catch(showerror);
+            });
+          } else {
+            btn.disabled = true;
           }
-          if (added.length === 0) {
-            showminitoast("추가할 새 할 일이 없습니다.");
-            return;
-          }
-          todos = [...todos, ...added];
-          await savetodos(todos);
-          rendertodos();
-          applychatfocusmode(false);
-          todotogglebtn.setAttribute("aria-expanded", "true");
-          todobodyel.hidden = false;
-          showminitoast(`✅ 할 일 ${added.length}건을 추가했습니다.`);
-        } catch (err) {
-          showerror(err);
-        } finally {
-          todobtn.disabled = false;
+          srcRow.append(btn);
         }
-      });
+        card.append(srcRow);
+      }
 
-      actions.append(copybtn, notebtn, todobtn);
-      card.append(head, mdbody, actions);
+      if (!msg.streaming) {
+        const actions = document.createElement("div");
+        actions.className = "chat-msg-actions";
+
+        const copybtn = document.createElement("button");
+        copybtn.type = "button";
+        copybtn.className = "copy-btn";
+        copybtn.textContent = t("bubble_btn_copy");
+        copybtn.addEventListener("click", () => {
+          void setclipboardtext(msg.content).then(() => {
+            copybtn.textContent = t("bubble_copied");
+            window.setTimeout(() => {
+              copybtn.textContent = t("bubble_btn_copy");
+            }, 1500);
+          });
+        });
+
+        const notebtn = document.createElement("button");
+        notebtn.type = "button";
+        notebtn.className = "copy-btn";
+        notebtn.textContent = t("bubble_btn_save_note");
+        notebtn.addEventListener("click", () => {
+          void opennotepreview({
+            title: msg.targetTitle || extractdefaultnotetitle(msg.content),
+            content: msg.content,
+          });
+        });
+
+        const todobtn = document.createElement("button");
+        todobtn.type = "button";
+        todobtn.className = "copy-btn";
+        todobtn.textContent = t("bubble_btn_extract_todo");
+        todobtn.addEventListener("click", async () => {
+          todobtn.disabled = true;
+          try {
+            const extracted = await extractactionitems(msg.content);
+            const existing = new Set(todos.map((item) => item.text.trim().toLowerCase()));
+            const added: TodoItem[] = [];
+            for (const text of extracted) {
+              if (todos.length + added.length >= 30) break;
+              if (!existing.has(text.trim().toLowerCase())) {
+                existing.add(text.trim().toLowerCase());
+                added.push({
+                  id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+                  text,
+                  done: false,
+                  created_at: Math.floor(Date.now() / 1000),
+                });
+              }
+            }
+            if (added.length === 0) {
+              showminitoast(t("bubble_todo_none_extracted"));
+              return;
+            }
+            todos = [...todos, ...added];
+            await savetodos(todos);
+            rendertodos();
+            applychatfocusmode(false);
+            todotogglebtn.setAttribute("aria-expanded", "true");
+            todobodyel.hidden = false;
+            showminitoast(t("bubble_todo_extracted_toast", { count: added.length }));
+          } catch (err) {
+            showerror(err);
+          } finally {
+            todobtn.disabled = false;
+          }
+        });
+
+        actions.append(copybtn, notebtn, todobtn);
+        card.append(actions);
+      }
     }
 
     chatthreadel.append(card);
   }
 
-  savechathistory();
   responseel.scrollTop = responseel.scrollHeight;
 }
 
 /** 현재 언어에 맞춰 말풍선 UI 텍스트를 갱신한다. */
 function applybubblei18n(): void {
   titleel.textContent = t("bubble_title");
+  draggripel.title = t("bubble_drag_grip_title");
+  quickresizetogglebtn.title = t("bubble_resize_toggle_title");
+  menubarel.setAttribute("aria-label", t("bubble_menubar_aria"));
+  modelswitcherbtn.setAttribute("aria-label", t("model_switcher_aria"));
+  modelpopoverel.setAttribute("aria-label", t("model_switcher_aria"));
+  sessionswitcherbtn.setAttribute("aria-label", t("session_switcher_aria"));
+  sessionpopoverel.setAttribute("aria-label", t("session_switcher_aria"));
+  sessionsearchinput.placeholder = t("session_search_placeholder");
+  sessionlistel.setAttribute("aria-label", t("session_list_aria"));
+
   newchatbtn.textContent = t("bubble_btn_new_chat");
+  quicknotelabel.textContent = t("bubble_note_panel_btn");
+  quicknotepanelbtn.title = t("bubble_note_panel_title");
+  focuschatlabel.textContent = t("bubble_focus_chat_btn");
+  focuschatbtn.title = t("bubble_focus_chat_title");
+  quickghostlabel.textContent = t("bubble_ghost_btn");
+  quickghostbtn.title = t("bubble_ghost_title");
   quickpinbtn.title = t("bubble_quick_pin");
   quickpinlabel.textContent = ispinned ? t("bubble_pin_on") : t("bubble_pin_off");
   quickpausebtn.title = ispaused ? t("bubble_quick_pause_off") : t("bubble_quick_pause_on");
@@ -501,6 +1202,10 @@ function applybubblei18n(): void {
   wellnessmsgel.textContent = t("bubble_wellness_msg");
   wellnessokbtn.textContent = t("bubble_wellness_ok");
   wellnesssnoozebtn.textContent = t("bubble_wellness_snooze");
+
+  briefingmsgel.textContent = t("bubble_briefing_msg");
+  briefingnowbtn.textContent = t("bubble_briefing_now");
+  briefingdismissbtn.textContent = t("bubble_briefing_dismiss");
 
   captureregionbtn.textContent = t("bubble_btn_select_region_window");
   capturecurrentbtn.textContent = t("bubble_btn_current_screen");
@@ -518,19 +1223,68 @@ function applybubblei18n(): void {
   rendercustomskills();
 
   todotitlelabel.textContent = t("bubble_todo_title");
-  todosummarybtn.textContent = t("bubble_todo_summary");
+  dailybriefingbtn.textContent = t("btn_daily_briefing");
   todoinput.placeholder = t("bubble_todo_placeholder");
   todoaddbtn.textContent = t("bubble_todo_add");
+  todocleardonebtn.textContent = t("btn_todo_clear_done");
   rendertodos();
 
   placeholderel.textContent = ispro ? t("bubble_empty_hint_pro") : t("bubble_empty_hint_free");
   thinkinglabelel.textContent = t("bubble_thinking");
+  errorretrybtn.textContent = t("btn_retry");
   errorsettingsbtn.textContent = t("bubble_btn_open_settings");
+  errordiagcodeel.title = t("diag_code_copy_title");
+
+  secretguardtitle.textContent = `⚠ ${t("e24_title")}`;
+  secretguarddesc.textContent = t("e24_desc");
+  secretmasksendbtn.textContent = t("e24_mask_send");
+  secretrawsendbtn.textContent = t("e24_raw_send");
+  secretcancelbtn.textContent = t("e24_cancel");
+
+  slashpaletteel.setAttribute("aria-label", t("slash_palette_aria"));
+  attachchipbarel.setAttribute("aria-label", t("attach_bar_aria"));
 
   attachbtn.title = t("bubble_attach_screen");
+  attachfilebtn.title = t("attach_file_title");
+  attachknowledgebtn.title = t("attach_knowledge_title");
   promptinput.placeholder = t("bubble_input_placeholder");
   promptinput.setAttribute("aria-label", t("bubble_input_aria"));
   sendbtn.textContent = t("bubble_btn_send");
+  stopbtn.textContent = t("btn_stop_stream");
+
+  dropoverlaytitle.textContent = t("drop_overlay_title");
+  dropoverlaydesc.textContent = t("drop_overlay_desc");
+
+  notesidepane.setAttribute("aria-label", t("note_pane_aria"));
+  notepanetitleel.textContent = t("note_pane_title");
+  noteprofileselect.setAttribute("aria-label", t("note_profile_aria"));
+  optnotedefault.textContent = t("note_profile_default");
+  optnotework.textContent = t("note_profile_work");
+  optnotedev.textContent = t("note_profile_dev");
+  optnotemeeting.textContent = t("note_profile_meeting");
+  noteopenfilebtn.title = t("note_open_file_title");
+  noteopenfolderbtn.title = t("note_open_folder_title");
+  notepaneclosebtn.title = t("note_pane_close_title");
+  tabnotecompose.textContent = t("note_tab_compose");
+  tabnotehistory.textContent = t("note_tab_history");
+  labelnotedrafttitle.textContent = t("note_title_label");
+  notedrafttitle.placeholder = t("note_title_placeholder");
+  labelnotedraftcontent.textContent = t("note_content_label");
+  notedraftcontent.placeholder = t("note_content_placeholder");
+  labelnoteformatpreview.textContent = t("note_preview_label");
+  notewebhookbtn.textContent = t("note_btn_webhook");
+  notewebhookbtn.title = t("note_btn_webhook_title");
+  notecancelbtn.textContent = t("btn_cancel");
+  noteconfirmsavebtn.textContent = t("note_btn_save");
+  notehistorysearch.placeholder = t("note_history_search_placeholder");
+
+  if (resizehandlenw) resizehandlenw.title = t("resize_nw_title");
+  if (resizehandlee) resizehandlee.title = t("resize_e_title");
+  if (resizehandles) resizehandles.title = t("resize_s_title");
+  if (resizehandlese) resizehandlese.title = t("resize_se_title");
+
+  rendermodelswitcherpill();
+  rendersessionswitcherpill();
   renderchatthread();
 }
 
@@ -544,7 +1298,7 @@ function renderpomocontrol(snap: PomodoroSnapshot): void {
   pomotogglebtn.title = snap.running ? t("bubble_quick_pomo_pause") : t("bubble_quick_pomo_start");
 }
 
-/** 요청 중 버튼 비활성화 토글 */
+/** 요청 중 상태 알약 토글 */
 function setstatuspill(state: "idle" | "busy" | "done"): void {
   window.clearTimeout(statuspilltimer);
   if (state === "idle") {
@@ -554,7 +1308,7 @@ function setstatuspill(state: "idle" | "busy" | "done"): void {
     return;
   }
   bubblestatuspill.dataset.status = state;
-  bubblestatuspill.textContent = state === "busy" ? "⏳ 처리 중…" : "✓ 완료!";
+  bubblestatuspill.textContent = state === "busy" ? t("bubble_status_busy") : t("bubble_status_done");
   bubblestatuspill.hidden = false;
   if (state === "done") {
     statuspilltimer = window.setTimeout(() => {
@@ -563,16 +1317,20 @@ function setstatuspill(state: "idle" | "busy" | "done"): void {
   }
 }
 
-function setbusy(next: boolean): void {
+function setbusy(next: boolean, streaming = false): void {
   busy = next;
+  isstreaming = streaming;
+  responseel.setAttribute("aria-busy", String(streaming));
   if (next) {
     setstatuspill("busy");
   }
   screenanalyzebtn.disabled = next;
   captureregionbtn.disabled = next;
   capturecurrentbtn.disabled = next;
-  todosummarybtn.disabled = next;
+  dailybriefingbtn.disabled = next;
+  sendbtn.hidden = streaming;
   sendbtn.disabled = next;
+  stopbtn.hidden = !streaming;
   newchatbtn.disabled = next || messages.length === 0;
   for (const chip of actionchips) {
     chip.disabled = next;
@@ -590,40 +1348,48 @@ function showloading(): void {
   responseel.scrollTop = responseel.scrollHeight;
 }
 
-/** AI 또는 포모도로 완료 답변을 대화 스레드에 추가 */
+/** 단발 완료 답변 추가 (포모도로 코칭 등) */
 function pushassistantmessage(
   text: string,
   targetTitle?: string | null,
   userLabel?: string,
-  roleUsed?: AiRole,
+  roleUsed?: AiRole | string | null,
 ): void {
   loadingel.hidden = true;
   errorel.hidden = true;
   setstatuspill("done");
 
   if (!ispro) {
-    // Free 사용자는 1:1 단발성 모드로 직전 1쌍만 표시
     messages = [];
   }
 
+  const nowSec = Math.floor(Date.now() / 1000);
   if (userLabel) {
-    messages.push({ role: "user", content: userLabel });
+    messages.push({
+      id: `m_${Date.now()}_u`,
+      role: "user",
+      content: userLabel,
+      created_at: nowSec,
+    });
   }
   messages.push({
+    id: `m_${Date.now()}_a`,
     role: "assistant",
     content: text,
+    created_at: nowSec,
     targetTitle: targetTitle?.trim() || null,
     aiRole: roleUsed,
   });
 
-  if (messages.length > MAX_CHAT_MESSAGES) {
-    messages = messages.slice(messages.length - MAX_CHAT_MESSAGES);
+  if (messages.length > MAX_SESSION_MESSAGES) {
+    messages = messages.slice(messages.length - MAX_SESSION_MESSAGES);
   }
   renderchatthread();
+  void persistactivesession();
 }
 
-/** E10 / E14~E19 에러 코드를 파싱해 안내 영역을 표시한다. */
-function showerror(raw: unknown): void {
+/** E10 / E14~E23 에러 코드를 파싱해 안내 영역을 표시한다. */
+function showerror(raw: unknown, diagKind?: DiagnosisKind | null, allowRetry = false): void {
   const msg = raw instanceof Error ? raw.message : String(raw);
   loadingel.hidden = true;
 
@@ -634,6 +1400,15 @@ function showerror(raw: unknown): void {
 
   errorel.hidden = false;
   errorsettingsbtn.hidden = true;
+  errorretrybtn.hidden = !allowRetry || !lastsubmission;
+
+  if (diagKind && diagKind !== "ok") {
+    errordiagcodeel.textContent = diagKind;
+    errordiagcodeel.hidden = false;
+  } else {
+    errordiagcodeel.hidden = true;
+    errordiagcodeel.textContent = "";
+  }
 
   if (msg.startsWith("E14:")) {
     errortitleel.textContent = t("e14_title");
@@ -655,15 +1430,51 @@ function showerror(raw: unknown): void {
     else if (code.includes("TODO")) errordescel.textContent = t("e19_todo_empty");
     else if (code.includes("MAX_4")) errordescel.textContent = t("e19_skill_max");
     else errordescel.textContent = t("e19_skill_empty");
+  } else if (msg.startsWith("E20:")) {
+    errortitleel.textContent = t("e20_title");
+    errordescel.textContent = t("e20_desc");
+  } else if (msg.startsWith("E21:")) {
+    errortitleel.textContent = t("e21_title");
+    errordescel.textContent = t("e21_desc");
+    errorsettingsbtn.hidden = false;
+  } else if (msg.startsWith("E22:")) {
+    errortitleel.textContent = t("e22_title");
+    errordescel.textContent = t("e22_desc", { detail: msg.slice(4).trim() });
+    errorsettingsbtn.hidden = false;
+  } else if (msg.startsWith("E23:")) {
+    errortitleel.textContent = t("e23_title");
+    errordescel.textContent = t("e23_desc");
   } else {
     const detail = msg.startsWith("E16:") ? msg.slice(4).trim() : msg;
     errortitleel.textContent = t("e16_title");
     errordescel.textContent = t("e16_desc", { detail });
+    if (diagKind === "auth_failed" || diagKind === "ollama_unreachable" || diagKind === "ollama_model_missing") {
+      errorsettingsbtn.hidden = false;
+    }
   }
   responseel.scrollTop = responseel.scrollHeight;
 }
 
-/** AI 액션 실행 공통 헬퍼 (다턴 맥락·역할·커스텀 스킬·이미지 경량 압축 전송) */
+/** 실패 시 직전 입력창 원문·첨부 칩·캡처를 자동 복원한다 (US18-3) */
+function restoresubmissiontoinput(snap: SubmissionSnapshot): void {
+  if (snap.rawInputText) {
+    promptinput.value = snap.rawInputText;
+    resizeinput();
+  }
+  if (snap.attachments.length > 0 && attachments.length === 0) {
+    attachments = snap.attachments.map((a) => ({ ...a }));
+    renderattachmentchips();
+  }
+  if (snap.pendingCapture && !pendingcapture) {
+    setpendingcapture(snap.pendingCapture);
+  }
+  if (snap.attachScreenState) {
+    attachscreen = true;
+    attachbtn.setAttribute("aria-pressed", "true");
+  }
+}
+
+/** 스트리밍 AI 요청 실행 (시크릿 가드 E24 포함) */
 async function runai(
   mode: string,
   options: {
@@ -672,28 +1483,94 @@ async function runai(
     use_clipboard?: boolean;
     imageBase64?: string;
     targetTitle?: string;
-    ai_role?: AiRole;
+    ai_role?: AiRole | string;
     custom_prompt?: string;
     userDisplay?: string;
+    attachments?: ChatAttachment[];
+    bypassSecretGuard?: boolean;
+    rawInputText?: string;
+    pendingCapture?: CaptureResult | null;
+    attachScreenState?: boolean;
   } = {},
 ): Promise<void> {
   if (busy) return;
-  setbusy(true);
+
+  const snap: SubmissionSnapshot = {
+    mode,
+    prompt: options.prompt,
+    include_screen: options.include_screen,
+    use_clipboard: options.use_clipboard,
+    imageBase64: options.imageBase64,
+    targetTitle: options.targetTitle,
+    ai_role: options.ai_role,
+    custom_prompt: options.custom_prompt,
+    userDisplay: options.userDisplay,
+    attachments: options.attachments ? options.attachments.map((a) => ({ ...a })) : [],
+    rawInputText: options.rawInputText ?? "",
+    pendingCapture: options.pendingCapture ?? null,
+    attachScreenState: Boolean(options.attachScreenState),
+  };
+
+  // E24 클라우드 시크릿 감지 가드 (원격 프로바이더 전송 전 보류)
+  if (!options.bypassSecretGuard && currentaisettings) {
+    const activeCfg = currentaisettings.provider_configs?.[currentaisettings.provider];
+    if (isremotecloudprovider(currentaisettings.provider, activeCfg?.base_url ?? "")) {
+      // 액션 칩·슬래시 명령(use_clipboard)은 백엔드가 클립보드를 직접 읽어 가드를 우회하므로,
+      // 원격 전송 시에는 프런트에서 미리 읽어 본문으로 전달해 검사·마스킹 대상에 포함한다 (V32)
+      if (snap.use_clipboard && !snap.prompt?.trim() && snap.attachments.length === 0) {
+        let clip = "";
+        try {
+          clip = (await getclipboardtext()).trim();
+        } catch {
+          clip = "";
+        }
+        if (!clip) {
+          showerror("E15:CLIPBOARD_EMPTY");
+          return;
+        }
+        snap.prompt = clip;
+        snap.use_clipboard = false;
+      }
+      const scanTexts = [
+        snap.prompt,
+        snap.custom_prompt,
+        ...snap.attachments.map((a) => a.text_content),
+      ];
+      const scan = scanforsecrets(scanTexts);
+      if (scan.found) {
+        pendingsecretsubmission = snap;
+        secretguardsample.textContent = scan.sample;
+        secretguardbar.hidden = false;
+        return;
+      }
+    }
+  }
+
+  lastsubmission = snap;
+  await executestreamingsubmission(snap);
+}
+
+/** 실제 ask_pet_ai_stream 호출 및 스트리밍 스레드 준비 */
+async function executestreamingsubmission(snap: SubmissionSnapshot): Promise<void> {
+  if (busy) return;
+  const reqId = `req_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  activerequestid = reqId;
+  hasfirstchunk = false;
+  setbusy(true, true);
   showloading();
 
-  const roleToUse = options.ai_role ?? (ispro ? selectedrole : "general");
+  const roleToUse = snap.ai_role ?? (ispro ? selectedrole : "general");
   const historyToSend: ChatTurn[] | undefined =
     ispro && messages.length > 0
       ? messages.slice(-MAX_CHAT_MESSAGES).map((m) => ({ role: m.role, content: m.content }))
       : undefined;
 
   try {
-    let imageBase64 = options.imageBase64;
-    let targetTitle = options.targetTitle;
-    let includeScreen = options.include_screen;
+    let imageBase64 = snap.imageBase64;
+    let targetTitle = snap.targetTitle;
+    let includeScreen = snap.include_screen;
 
-    // 화면 분석/첨부 요청 시 먼저 캡처해 JPEG로 압축 전송(타임아웃 방지)
-    if (!imageBase64 && (includeScreen || mode === "screen_analyze")) {
+    if (!imageBase64 && (includeScreen || snap.mode === "screen_analyze")) {
       const cap = await capturescreen();
       imageBase64 = cap.base64_png;
       targetTitle = cap.target_title;
@@ -704,27 +1581,69 @@ async function runai(
       imageBase64 = await compresspngtojpeg(imageBase64);
     }
 
-    const res: AiResponse = await askpetai({
-      mode,
-      prompt: options.prompt,
-      include_screen: includeScreen,
-      include_notes: attachnotes,
-      note_profile: activeNoteProfile || undefined,
-      use_clipboard: options.use_clipboard,
+    if (!ispro) {
+      messages = [];
+    }
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    const userText = snap.userDisplay ?? snap.prompt;
+    if (userText) {
+      messages.push({
+        id: `m_${Date.now()}_u`,
+        role: "user",
+        content: userText,
+        created_at: nowSec,
+        attachmentNames: snap.attachments.map((a) => a.name),
+      });
+    }
+    messages.push({
+      id: `m_${Date.now()}_a`,
+      role: "assistant",
+      content: "",
+      created_at: nowSec,
+      targetTitle: targetTitle || null,
+      aiRole: roleToUse,
+      streaming: true,
+    });
+    renderchatthread();
+
+    await askpetaistream({
+      requestId: reqId,
+      mode: snap.mode,
+      prompt: snap.prompt,
+      includeScreen,
+      includeNotes: attachknowledge,
+      includeKnowledge: attachknowledge,
+      noteProfile: activeNoteProfile || undefined,
+      useClipboard: snap.use_clipboard,
       imageBase64,
       targetTitle,
       history: historyToSend,
-      ai_role: roleToUse,
-      custom_prompt: options.custom_prompt,
+      aiRole: roleToUse,
+      customPrompt: snap.custom_prompt,
+      attachments: snap.attachments.length > 0 ? snap.attachments : undefined,
     });
-
-    const userText = options.userDisplay ?? options.prompt;
-    pushassistantmessage(res.text, res.target_title, userText, roleToUse);
   } catch (err) {
+    // 사전 검증 실패(E10, E14, E15, E21, E23 등) 즉시 복구
+    rollbackfailedstreamingturn();
+    restoresubmissiontoinput(snap);
     setstatuspill("idle");
-    showerror(err);
-  } finally {
-    setbusy(false);
+    setbusy(false, false);
+    activerequestid = null;
+    showerror(err, null, true);
+  }
+}
+
+/** 스트리밍 시작 직후 실패 시 빈 어시스턴트/직전 사용자 메시지 롤백 */
+function rollbackfailedstreamingturn(): void {
+  const last = messages[messages.length - 1];
+  if (last?.streaming && !last.content) {
+    messages.pop();
+    const prev = messages[messages.length - 1];
+    if (prev?.role === "user") {
+      messages.pop();
+    }
+    renderchatthread();
   }
 }
 
@@ -752,10 +1671,12 @@ function applyentitlementstate(info: EntitlementInfo): void {
     probannerel.hidden = true;
   }
   placeholderel.textContent = ispro ? t("bubble_empty_hint_pro") : t("bubble_empty_hint_free");
+  rendersessionswitcherpill();
 }
 
-/** AI 설정(기본 역할, 커스텀 스킬) 반영 */
-function applyaisettingsstate(ai: AiSettings): void {
+/** AI 설정(프로바이더, 기본 역할, 커스텀 스킬 등) 반영 */
+function applyaisettingsstate(ai: AiSettingsView): void {
+  currentaisettings = ai;
   const role = (ai.ai_role as AiRole) || "general";
   selectedrole = ispro || role === "general" ? role : "general";
   customskills = Array.isArray(ai.custom_skills) ? ai.custom_skills.slice(0, 4) : [];
@@ -763,9 +1684,11 @@ function applyaisettingsstate(ai: AiSettings): void {
   bubblerootel.style.setProperty("--ghost-opacity", String(ghostOp));
   renderroles();
   rendercustomskills();
+  rendermodelswitcherpill();
 }
 
-// 상단 드래그 바 이동
+// ==================== 상단 드래그 · 팝오버 · 퀵 액션 ====================
+
 topbarel?.addEventListener("mousedown", (event) => {
   if (event.button !== 0) return;
   const target = event.target as HTMLElement | null;
@@ -773,15 +1696,85 @@ topbarel?.addEventListener("mousedown", (event) => {
   void getCurrentWindow().startDragging();
 });
 
-// [새 대화] 버튼
-newchatbtn.addEventListener("click", () => {
-  if (busy) return;
-  messages = [];
-  errorel.hidden = true;
-  renderchatthread();
+modelswitcherbtn.addEventListener("click", (e) => {
+  e.stopPropagation();
+  if (!ispro) {
+    showprobanner();
+    return;
+  }
+  const willOpen = modelpopoverel.hidden;
+  closeallpopovers();
+  if (willOpen) {
+    rendermodelpopover();
+    modelpopoverel.hidden = false;
+    modelswitcherbtn.setAttribute("aria-expanded", "true");
+  }
 });
 
-// 상단 퀵 액션 이벤트
+sessionswitcherbtn.addEventListener("click", (e) => {
+  e.stopPropagation();
+  const willOpen = sessionpopoverel.hidden;
+  closeallpopovers();
+  if (willOpen) {
+    void listchatsessions()
+      .then((store) => {
+        sessionsstore = store;
+        rendersessionswitcherpill();
+        rendersessionpopover();
+        sessionpopoverel.hidden = false;
+        sessionswitcherbtn.setAttribute("aria-expanded", "true");
+        sessionsearchinput.focus();
+      })
+      .catch(showerror);
+  }
+});
+
+sessionsearchinput.addEventListener("input", () => {
+  rendersessionpopover();
+});
+
+sessionsearchinput.addEventListener("keydown", (e) => {
+  if (e.isComposing || e.keyCode === 229) return;
+  if (e.key === "Escape") {
+    // ① 스트리밍 중지 · ② E24 경고가 우선이므로 전역 Esc 핸들러로 넘긴다 (V34)
+    if (isstreaming || !secretguardbar.hidden) return;
+    e.preventDefault();
+    e.stopPropagation();
+    closeallpopovers();
+    sessionswitcherbtn.focus();
+  }
+});
+
+document.addEventListener("click", (e) => {
+  const target = e.target as Node | null;
+  if (!target) return;
+  if (
+    !modelpopoverel.hidden &&
+    !modelpopoverel.contains(target) &&
+    !modelswitcherbtn.contains(target)
+  ) {
+    modelpopoverel.hidden = true;
+    modelswitcherbtn.setAttribute("aria-expanded", "false");
+  }
+  if (
+    !sessionpopoverel.hidden &&
+    !sessionpopoverel.contains(target) &&
+    !sessionswitcherbtn.contains(target)
+  ) {
+    sessionpopoverel.hidden = true;
+    sessionswitcherbtn.setAttribute("aria-expanded", "false");
+  }
+  if (!slashpaletteel.hidden && !slashpaletteel.contains(target) && target !== promptinput) {
+    slashpaletteel.hidden = true;
+    promptinput.setAttribute("aria-activedescendant", "");
+  }
+});
+
+newchatbtn.addEventListener("click", () => {
+  if (busy) return;
+  startnewemptysession();
+});
+
 quickpinbtn.addEventListener("click", () => {
   ispinned = !ispinned;
   quickpinbtn.setAttribute("aria-pressed", String(ispinned));
@@ -835,12 +1828,43 @@ wellnesssnoozebtn.addEventListener("click", () => {
   }, 10 * 60 * 1000);
 });
 
-// ESC 키로 창 닫기
+// ==================== 5단계 Esc 우선순위 계층 (V34) ====================
+// ① 스트리밍 중지 → ② E24 경고 닫기 → ③ 열린 팝오버 닫기 → ④ Todo 수정 취소 → ⑤ 창 닫기
 window.addEventListener("keydown", (event) => {
-  if (event.key === "Escape") {
-    event.preventDefault();
-    void hidepetbubble();
+  if (event.key !== "Escape") return;
+  if (event.isComposing || event.keyCode === 229) return;
+  event.preventDefault();
+
+  if (isstreaming && activerequestid) {
+    void cancelpetai(activerequestid);
+    return;
   }
+  if (!secretguardbar.hidden) {
+    // [취소]와 동일하게 보류된 원문·첨부를 입력창으로 복원 (클립보드 즉시 실행분 유실 방지)
+    secretguardbar.hidden = true;
+    if (pendingsecretsubmission) {
+      restoresubmissiontoinput(pendingsecretsubmission);
+    }
+    pendingsecretsubmission = null;
+    promptinput.focus();
+    return;
+  }
+  if (!slashpaletteel.hidden || !sessionpopoverel.hidden || !modelpopoverel.hidden) {
+    const returnFocusTo = !slashpaletteel.hidden
+      ? promptinput
+      : !sessionpopoverel.hidden
+        ? sessionswitcherbtn
+        : modelswitcherbtn;
+    closeallpopovers();
+    returnFocusTo.focus();
+    return;
+  }
+  if (editingtodoid !== null) {
+    editingtodoid = null;
+    rendertodos();
+    return;
+  }
+  void hidepetbubble();
 });
 
 // 역할 선택기 클릭
@@ -875,14 +1899,18 @@ proclosebtn.addEventListener("click", () => {
   probannerel.hidden = true;
 });
 
-// Quick Todo 드로어 토글
+// ==================== Quick Todo (추가 · 인라인 수정 · 완료 비우기) ====================
+
 todotogglebtn.addEventListener("click", () => {
   const expanded = todotogglebtn.getAttribute("aria-expanded") === "true";
   todotogglebtn.setAttribute("aria-expanded", String(!expanded));
   todobodyel.hidden = expanded;
 });
 
-// Quick Todo 추가
+todoinput.addEventListener("keydown", (e) => {
+  if (e.isComposing || e.keyCode === 229) return;
+});
+
 todoaddform.addEventListener("submit", (event) => {
   event.preventDefault();
   if (!ispro) {
@@ -908,36 +1936,91 @@ todoaddform.addEventListener("submit", (event) => {
   void committodos([...todos, newitem]);
 });
 
-// ✨ AI 하루 요약/회고
-todosummarybtn.addEventListener("click", () => {
-  if (!ispro) {
-    showprobanner();
-    return;
-  }
-  const doneList = todos.filter((item) => item.done).map((item) => `- [x] ${item.text}`);
-  const pendingList = todos.filter((item) => !item.done).map((item) => `- [ ] ${item.text}`);
-  const context = [
-    t("bubble_todo_summary_prompt"),
-    `Pomodoro sessions completed: ${pomosnap.completed_sessions}`,
-    doneList.length > 0 ? `Completed:\n${doneList.join("\n")}` : "Completed: (none)",
-    pendingList.length > 0 ? `Remaining:\n${pendingList.join("\n")}` : "",
-  ]
-    .filter(Boolean)
-    .join("\n\n");
-
-  void runai("chat", {
-    ai_role: "coach",
-    prompt: context,
-    userDisplay: t("bubble_todo_summary"),
-  });
+todocleardonebtn.addEventListener("click", () => {
+  const remaining = todos.filter((item) => !item.done);
+  if (remaining.length === todos.length) return;
+  void committodos(remaining);
 });
 
-// 화면/창 선택 오버레이 열기
+// ==================== 통합 데일리 AX 브리핑 (F40) ====================
+
+async function rundailybriefing(): Promise<void> {
+  if (dailybriefingbtn.disabled) return;
+  dailybriefingbtn.disabled = true;
+  const origText = dailybriefingbtn.textContent;
+  dailybriefingbtn.textContent = t("briefing_generating");
+
+  try {
+    const now = new Date();
+    const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+    const noteData = cachednotesdata ?? (await getnotepreviewdata(8, activeNoteProfile || undefined).catch(() => null));
+    const todayNotes = (noteData?.recent_notes ?? []).filter((n) => n.timestamp.startsWith(today));
+    const doneTodos = todos.filter((item) => item.done).map((item) => `- [x] ${item.text}`);
+    const pendingTodos = todos.filter((item) => !item.done).map((item) => `- [ ] ${item.text}`);
+    const noteSummaryLines = todayNotes.map((n) =>
+      n.title ? `- **${n.title}**: ${n.content.slice(0, 180)}` : `- ${n.content.slice(0, 180)}`,
+    );
+
+    let briefingContent: string;
+    if (ispro) {
+      try {
+        const rawContext = [
+          `Date: ${today}`,
+          `Completed (${doneTodos.length}):\n${doneTodos.join("\n") || "(none)"}`,
+          `Pending (${pendingTodos.length}):\n${pendingTodos.join("\n") || "(none)"}`,
+          `Notes (${noteSummaryLines.length}):\n${noteSummaryLines.join("\n") || "(none)"}`,
+        ].join("\n\n");
+        const res = await askpetai({
+          mode: "daily_review",
+          prompt: `Create a clean Daily AX Briefing in Markdown (1. Completed, 2. Upcoming, 3. Key Notes) ready to share in Slack/Teams:\n\n${rawContext}`,
+        });
+        briefingContent = res.text;
+      } catch {
+        briefingContent = buildfallbackbriefing(doneTodos, pendingTodos, noteSummaryLines);
+      }
+    } else {
+      briefingContent = buildfallbackbriefing(doneTodos, pendingTodos, noteSummaryLines);
+    }
+
+    await opennotepreview({
+      title: t("briefing_title_fmt", { date: today }),
+      content: briefingContent,
+    });
+  } catch (err) {
+    showerror(err);
+  } finally {
+    dailybriefingbtn.disabled = false;
+    dailybriefingbtn.textContent = origText;
+  }
+}
+
+function buildfallbackbriefing(
+  doneTodos: string[],
+  pendingTodos: string[],
+  noteSummaryLines: string[],
+): string {
+  return [
+    t("briefing_done_header", { count: doneTodos.length }),
+    doneTodos.length ? doneTodos.join("\n") : t("briefing_none"),
+    "",
+    t("briefing_pending_header", { count: pendingTodos.length }),
+    pendingTodos.length ? pendingTodos.join("\n") : t("briefing_none"),
+    "",
+    t("briefing_notes_header", { count: noteSummaryLines.length }),
+    noteSummaryLines.length ? noteSummaryLines.join("\n") : t("briefing_none"),
+  ].join("\n");
+}
+
+dailybriefingbtn.addEventListener("click", () => {
+  void rundailybriefing();
+});
+
+// ==================== 캡처 · 칩 · 오류 복구 · 시크릿 가드 ====================
+
 captureregionbtn.addEventListener("click", () => {
   void openregionselector().catch(showerror);
 });
 
-// 현재 화면 즉시 캡처 버튼 클릭
 capturecurrentbtn.addEventListener("click", async () => {
   if (busy) return;
   capturecurrentbtn.disabled = true;
@@ -954,12 +2037,10 @@ capturecurrentbtn.addEventListener("click", async () => {
   }
 });
 
-// 첨부된 캡처 미리보기 해제
 captureclearbtn.addEventListener("click", () => {
   setpendingcapture(null);
 });
 
-// 메인 화면 분석
 screenanalyzebtn.addEventListener("click", () => {
   if (pendingcapture) {
     const cap = pendingcapture;
@@ -968,6 +2049,7 @@ screenanalyzebtn.addEventListener("click", () => {
       imageBase64: cap.base64_png,
       targetTitle: cap.target_title,
       userDisplay: t("bubble_btn_screen"),
+      pendingCapture: cap,
     });
     return;
   }
@@ -977,7 +2059,6 @@ screenanalyzebtn.addEventListener("click", () => {
   });
 });
 
-// 클립보드·정리 AI 칩 5종
 for (const chip of actionchips) {
   chip.addEventListener("click", () => {
     const mode = chip.dataset.aiMode;
@@ -991,6 +2072,7 @@ for (const chip of actionchips) {
           imageBase64: cap.base64_png,
           targetTitle: cap.target_title,
           userDisplay: label,
+          pendingCapture: cap,
         });
       } else {
         void runai("organize", { include_screen: true, userDisplay: label });
@@ -1001,49 +2083,417 @@ for (const chip of actionchips) {
   });
 }
 
-// E14 에러 시 설정 창 열기
+errordiagcodeel.addEventListener("click", () => {
+  const code = errordiagcodeel.textContent?.trim();
+  if (!code) return;
+  void setclipboardtext(code).then(() => showminitoast(t("bubble_code_copied"), 1500));
+});
+
+errorretrybtn.addEventListener("click", () => {
+  if (!lastsubmission || busy) return;
+  errorel.hidden = true;
+  void runai(lastsubmission.mode, {
+    prompt: lastsubmission.prompt,
+    include_screen: lastsubmission.include_screen,
+    use_clipboard: lastsubmission.use_clipboard,
+    imageBase64: lastsubmission.imageBase64,
+    targetTitle: lastsubmission.targetTitle,
+    ai_role: lastsubmission.ai_role,
+    custom_prompt: lastsubmission.custom_prompt,
+    userDisplay: lastsubmission.userDisplay,
+    attachments: lastsubmission.attachments,
+    rawInputText: lastsubmission.rawInputText,
+    pendingCapture: lastsubmission.pendingCapture,
+    attachScreenState: lastsubmission.attachScreenState,
+  });
+});
+
 errorsettingsbtn.addEventListener("click", () => {
   void opensettingstab("ai");
 });
 
-// 하단 화면 첨부 토글
+// E24 시크릿 가드 액션
+secretmasksendbtn.addEventListener("click", () => {
+  const snap = pendingsecretsubmission;
+  secretguardbar.hidden = true;
+  pendingsecretsubmission = null;
+  if (!snap) return;
+
+  const maskedAttachments = snap.attachments.map((a) =>
+    a.text_content ? { ...a, text_content: masksecrets(a.text_content) } : a,
+  );
+  const maskedPrompt = snap.prompt ? masksecrets(snap.prompt) : undefined;
+  const maskedCustom = snap.custom_prompt ? masksecrets(snap.custom_prompt) : undefined;
+  showminitoast(t("e24_masked_notice"));
+
+  // 화면 표시용 원문(userDisplay)도 마스킹: 다음 턴 history로 원격 전송되거나 세션 파일에 남지 않도록 한다
+  void runai(snap.mode, {
+    ...snap,
+    prompt: maskedPrompt,
+    custom_prompt: maskedCustom,
+    attachments: maskedAttachments,
+    userDisplay: snap.userDisplay ? masksecrets(snap.userDisplay) : undefined,
+    rawInputText: masksecrets(snap.rawInputText),
+    bypassSecretGuard: true,
+  });
+});
+
+secretrawsendbtn.addEventListener("click", () => {
+  const snap = pendingsecretsubmission;
+  secretguardbar.hidden = true;
+  pendingsecretsubmission = null;
+  if (!snap) return;
+
+  void runai(snap.mode, {
+    ...snap,
+    bypassSecretGuard: true,
+  });
+});
+
+secretcancelbtn.addEventListener("click", () => {
+  secretguardbar.hidden = true;
+  if (pendingsecretsubmission) {
+    restoresubmissiontoinput(pendingsecretsubmission);
+  }
+  pendingsecretsubmission = null;
+  promptinput.focus();
+});
+
+// ==================== 슬래시(/) 명령 팔레트 (F41) ====================
+
+function updateslashpalette(): void {
+  const raw = promptinput.value;
+  if (!raw.trimStart().startsWith("/") || raw.includes("\n")) {
+    slashpaletteel.hidden = true;
+    promptinput.setAttribute("aria-activedescendant", "");
+    return;
+  }
+
+  const all = buildslashcommands(customskills);
+  slashitems = filterslashcommands(all, raw);
+  slashactiveidx = 0;
+  renderslashpalette();
+  slashpaletteel.hidden = false;
+}
+
+function renderslashpalette(): void {
+  slashpaletteel.replaceChildren();
+  if (slashitems.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "slash-empty";
+    empty.textContent = t("slash_empty");
+    slashpaletteel.append(empty);
+    promptinput.setAttribute("aria-activedescendant", "");
+    return;
+  }
+
+  slashitems.forEach((item, idx) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.id = `slash-opt-${idx}`;
+    btn.className = "slash-item";
+    btn.setAttribute("role", "option");
+    btn.setAttribute("aria-selected", String(idx === slashactiveidx));
+
+    const left = document.createElement("span");
+    left.className = "slash-item-left";
+
+    const cmd = document.createElement("span");
+    cmd.className = "slash-cmd mono";
+    cmd.textContent = item.cmd;
+
+    const alias = document.createElement("span");
+    alias.className = "slash-alias mono";
+    alias.textContent = item.alias;
+
+    left.append(cmd, alias);
+
+    if (item.isPro) {
+      const badge = document.createElement("span");
+      badge.className = "pro-mini-badge";
+      badge.textContent = t("pro_badge");
+      left.append(badge);
+    }
+
+    const desc = document.createElement("span");
+    desc.className = "slash-desc";
+    desc.textContent = item.description;
+
+    btn.append(left, desc);
+    btn.addEventListener("mousedown", (ev) => {
+      ev.preventDefault();
+      executeslashitem(item);
+    });
+    slashpaletteel.append(btn);
+  });
+
+  promptinput.setAttribute("aria-activedescendant", `slash-opt-${slashactiveidx}`);
+}
+
+function executeslashitem(item: SlashCommandItem): void {
+  slashpaletteel.hidden = true;
+  promptinput.setAttribute("aria-activedescendant", "");
+
+  if (item.isPro && !ispro) {
+    showprobanner();
+    return;
+  }
+
+  const raw = promptinput.value.trim();
+  const rest = raw.replace(/^\/\S*\s*/, "").trim();
+  promptinput.value = "";
+  resizeinput();
+
+  if (item.isBriefing) {
+    void rundailybriefing();
+    return;
+  }
+
+  const currentAttachments = attachments.splice(0);
+  renderattachmentchips();
+  const cap = pendingcapture;
+  if (cap) setpendingcapture(null);
+
+  void runai(item.mode || "chat", {
+    prompt: rest || undefined,
+    use_clipboard: item.useClipboard && !rest && currentAttachments.length === 0,
+    include_screen: item.includeScreen && !cap,
+    imageBase64: cap?.base64_png,
+    targetTitle: cap?.target_title,
+    custom_prompt: item.customPrompt,
+    userDisplay: rest ? `${item.cmd} ${rest}` : item.cmd,
+    attachments: currentAttachments,
+    rawInputText: raw,
+    pendingCapture: cap,
+  });
+}
+
+// ==================== 하단 입력 바 & 중지 버튼 ====================
+
 attachbtn.addEventListener("click", () => {
   attachscreen = !attachscreen;
   attachbtn.setAttribute("aria-pressed", String(attachscreen));
 });
 
-// 다중 줄 입력창 자동 높이 조절 및 Enter/Shift+Enter 처리
-promptinput.addEventListener("input", resizeinput);
+attachfilebtn.addEventListener("click", async () => {
+  try {
+    const picked = await open({ multiple: ispro });
+    if (!picked) return;
+    const paths = Array.isArray(picked) ? picked : [picked];
+    for (const p of paths) {
+      await attachfilepath(p);
+    }
+  } catch (err) {
+    showerror(err);
+  }
+});
+
+attachknowledgebtn.addEventListener("click", () => {
+  attachknowledge = !attachknowledge;
+  attachknowledgebtn.setAttribute("aria-pressed", String(attachknowledge));
+  showminitoast(attachknowledge ? t("attach_knowledge_on_toast") : t("attach_knowledge_off_toast"));
+});
+
+stopbtn.addEventListener("click", () => {
+  if (isstreaming && activerequestid) {
+    void cancelpetai(activerequestid);
+  }
+});
+
+promptinput.addEventListener("input", () => {
+  resizeinput();
+  updateslashpalette();
+});
+
 promptinput.addEventListener("keydown", (event) => {
-  if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+  if (event.isComposing || event.keyCode === 229) return;
+
+  if (!slashpaletteel.hidden && slashitems.length > 0) {
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      slashactiveidx = (slashactiveidx + 1) % slashitems.length;
+      renderslashpalette();
+      return;
+    }
+    if (event.key === "ArrowUp") {
+      event.preventDefault();
+      slashactiveidx = (slashactiveidx - 1 + slashitems.length) % slashitems.length;
+      renderslashpalette();
+      return;
+    }
+    if (event.key === "Tab" || (event.key === "Enter" && !event.shiftKey)) {
+      event.preventDefault();
+      executeslashitem(slashitems[slashactiveidx]);
+      return;
+    }
+  }
+
+  if (event.key === "Enter" && !event.shiftKey) {
     event.preventDefault();
+    slashpaletteel.hidden = true;
     formel.requestSubmit();
   }
 });
 
-// 하단 입력 전송
 formel.addEventListener("submit", (event) => {
   event.preventDefault();
-  const prompt = promptinput.value.trim();
+  if (busy) return;
+  const rawText = promptinput.value;
+  const prompt = rawText.trim();
   const cap = pendingcapture;
-  if (!prompt && !attachscreen && !cap) return;
+  const currentAttachments = attachments.slice();
+  if (!prompt && !attachscreen && !cap && currentAttachments.length === 0) return;
 
   const include = attachscreen;
   attachscreen = false;
   attachbtn.setAttribute("aria-pressed", "false");
   promptinput.value = "";
   resizeinput();
-  if (cap) {
-    setpendingcapture(null);
+  slashpaletteel.hidden = true;
+  if (cap) setpendingcapture(null);
+  if (currentAttachments.length > 0) {
+    attachments = [];
+    renderattachmentchips();
   }
 
+  const effectivePrompt = prompt || (currentAttachments.length > 0 && !cap && !include ? t("attach_default_prompt") : undefined);
   void runai("chat", {
-    prompt: prompt || undefined,
+    prompt: effectivePrompt,
     include_screen: cap ? false : include,
     imageBase64: cap?.base64_png,
     targetTitle: cap?.target_title,
-    userDisplay: prompt || t("bubble_btn_screen"),
+    userDisplay: prompt || currentAttachments[0]?.name || t("bubble_btn_screen"),
+    attachments: currentAttachments,
+    rawInputText: rawText,
+    pendingCapture: cap,
+    attachScreenState: include,
   });
+});
+
+// ==================== 스트리밍 · 알림 · 클립보드 AX · 드래그&드롭 이벤트 ====================
+
+void listen<AiStreamChunkPayload>("ai-stream-chunk", (event) => {
+  const { request_id, delta } = event.payload;
+  if (!activerequestid || request_id !== activerequestid) return;
+  if (!hasfirstchunk && delta) {
+    hasfirstchunk = true;
+    loadingel.hidden = true;
+  }
+  const target = messages[messages.length - 1];
+  if (target?.streaming) {
+    target.content += delta;
+    renderchatthread();
+  }
+});
+
+void listen<AiStreamDonePayload>("ai-stream-done", (event) => {
+  const p = event.payload;
+  if (!activerequestid || p.request_id !== activerequestid) return;
+  loadingel.hidden = true;
+  errorel.hidden = true;
+
+  const target = messages[messages.length - 1];
+  if (target?.streaming) {
+    target.streaming = false;
+    target.content = p.full_text || target.content;
+    target.provider = p.provider;
+    target.model = p.model;
+    target.targetTitle = p.target_title || target.targetTitle || null;
+    target.sources = p.sources ?? [];
+    target.aborted = p.aborted;
+  }
+
+  activerequestid = null;
+  setbusy(false, false);
+  setstatuspill(p.aborted ? "idle" : "done");
+  if (p.aborted) {
+    showminitoast(t("s8_stopped"), 2000);
+  }
+  renderchatthread();
+  void persistactivesession();
+});
+
+void listen<AiStreamErrorPayload>("ai-stream-error", (event) => {
+  const p = event.payload;
+  if (!activerequestid || p.request_id !== activerequestid) return;
+  rollbackfailedstreamingturn();
+  if (lastsubmission) {
+    restoresubmissiontoinput(lastsubmission);
+  }
+  activerequestid = null;
+  setbusy(false, false);
+  setstatuspill("idle");
+  showerror(`${p.code}:${p.message}`, p.diagnosis_kind, true);
+});
+
+/** N3: 이미 처리한 클립보드 AX 이벤트 id (리스너·버퍼 중복 실행 방지) */
+let lastquickclipboardaxid = 0;
+
+/** 클립보드 AX 페이로드 처리 (이벤트 리스너와 부팅 직후 버퍼 소비 공용) */
+function handlequickclipboardax(payload: QuickClipboardAxPayload): void {
+  const { id, text, action, is_empty } = payload;
+  if (typeof id === "number" && id > 0) {
+    if (id <= lastquickclipboardaxid) return;
+    lastquickclipboardaxid = id;
+  }
+  if (is_empty || !text.trim()) {
+    showerror("E15:EMPTY_CLIPBOARD");
+    return;
+  }
+
+  const clipAtt: ChatAttachment = {
+    kind: "clipboard",
+    name: t("attach_clipboard_name"),
+    size_bytes: text.length,
+    text_content: text,
+  };
+
+  if (!tryaddattachment(clipAtt)) return;
+  showminitoast(t("s10_clipboard_loaded"), 2000);
+
+  if (ispro && action !== "attach" && !busy) {
+    const sentAttachments = attachments.splice(0);
+    renderattachmentchips();
+    void runai(action, {
+      prompt: t("attach_default_prompt"),
+      userDisplay: `${t("attach_clipboard_name")} · ${action}`,
+      attachments: sentAttachments,
+    });
+  } else {
+    promptinput.focus();
+  }
+}
+
+// N3: 리스너 등록 직후 버퍼를 1회 소비해 최초 부팅 직후 유실된 첫 이벤트를 처리한다
+void listen<QuickClipboardAxPayload>("quick-clipboard-ax", (event) => {
+  handlequickclipboardax(event.payload);
+  // 리스너로 처리한 이벤트는 버퍼에서도 비워 이후 창 재로드 시 재실행되지 않게 한다
+  void takependingquickclipboardax().catch(() => undefined);
+})
+  .then(() => takependingquickclipboardax())
+  .then((pending) => {
+    if (pending) handlequickclipboardax(pending);
+  })
+  .catch(() => {
+    // 버퍼 조회 실패는 무시 (이후 이벤트는 리스너로 정상 처리)
+  });
+
+// Tauri v2 dragDropEnabled=true 환경 파일 드래그&드롭 (V6)
+void getCurrentWebviewWindow().onDragDropEvent((event) => {
+  const payload = event.payload;
+  if (payload.type === "enter" || payload.type === "over") {
+    const maxAllowed = ispro ? 3 : 1;
+    const left = Math.max(0, maxAllowed - attachments.length);
+    dropoverlayslots.textContent = t("drop_slots_left", { left, max: maxAllowed });
+    dropoverlayel.hidden = false;
+  } else if (payload.type === "leave") {
+    dropoverlayel.hidden = true;
+  } else if (payload.type === "drop") {
+    dropoverlayel.hidden = true;
+    for (const path of payload.paths) {
+      void attachfilepath(path);
+    }
+  }
 });
 
 // 초기 데이터 로드 및 이벤트 구독
@@ -1054,6 +2504,18 @@ void Promise.all([
     todos = list;
     rendertodos();
   }),
+  listchatsessions()
+    .then((store) => {
+      sessionsstore = store;
+      const active =
+        store.sessions.find((s) => s.id === store.active_session_id) ?? store.sessions[0] ?? null;
+      if (active) {
+        loadsessionintoui(active);
+      } else {
+        rendersessionswitcherpill();
+      }
+    })
+    .catch(() => {}),
   getpomodorostate().then(renderpomocontrol),
   getlanguage().then((info) => {
     setresolvedlang(info.resolved);
@@ -1070,7 +2532,7 @@ void listen<EntitlementInfo>("entitlement-changed", (event) => {
   applyentitlementstate(event.payload);
 });
 
-void listen<AiSettings>("ai-settings-changed", (event) => {
+void listen<AiSettingsView>("ai-settings-changed", (event) => {
   applyaisettingsstate(event.payload);
 });
 
@@ -1092,7 +2554,6 @@ void listen<PomodoroCompletePayload>("pet-pomodoro-complete", async (event) => {
   if (payload.completed_phase === "focus") {
     const pet = await getpetsettings().catch(() => null);
     const breakMin = pet?.pomodoro_break_min ?? 5;
-    // AI 포모도로 코칭 시도 → 키 미설정/오프라인/실패 시 기존 오프라인 문구로 부드럽게 폴백
     try {
       const res = await askpetai({
         mode: "pomodoro_coach",
@@ -1116,25 +2577,31 @@ void listen<{ interval_min: number }>("pet-wellness-reminder", () => {
   showwellnessalert();
 });
 
+void listen<{ time: string; date: string }>("pet-daily-briefing-reminder", () => {
+  briefingalertbar.hidden = false;
+});
+
 // ==================== 창 자유 리사이즈 & 노트 미리보기 사이드 패널 ====================
 
 const BUBBLE_SIZE_STORAGE_KEY = "wobble_bubble_base_size";
 const SIDE_PANEL_WIDTH = 320;
-let basebubblewidth = 400;
-let basebubbleheight = 480;
+let basebubblewidth = DEFAULT_BUBBLE_W;
+let basebubbleheight = DEFAULT_BUBBLE_H;
 let sidepanelopen = false;
 
 const notesidepane = document.getElementById("note-side-pane") as HTMLElement;
+const notepanetitleel = document.getElementById("note-pane-title") as HTMLElement;
 const notepanefileel = document.getElementById("note-pane-file") as HTMLElement;
 const notepaneclosebtn = document.getElementById("btn-note-pane-close") as HTMLButtonElement;
 const noteopenfilebtn = document.getElementById("btn-note-open-file") as HTMLButtonElement;
 const noteopenfolderbtn = document.getElementById("btn-note-open-folder") as HTMLButtonElement;
 const noteprofileselect = document.getElementById("note-profile-select") as HTMLSelectElement;
+const optnotedefault = document.getElementById("opt-note-default") as HTMLOptionElement;
+const optnotework = document.getElementById("opt-note-work") as HTMLOptionElement;
+const optnotedev = document.getElementById("opt-note-dev") as HTMLOptionElement;
+const optnotemeeting = document.getElementById("opt-note-meeting") as HTMLOptionElement;
 const notehistorysearch = document.getElementById("note-history-search") as HTMLInputElement;
-const axbriefingbtn = document.getElementById("btn-ax-briefing") as HTMLButtonElement;
-const briefingalertbar = document.getElementById("briefing-alert-bar") as HTMLElement;
-const briefingnowbtn = document.getElementById("btn-briefing-now") as HTMLButtonElement;
-const briefingdismissbtn = document.getElementById("btn-briefing-dismiss") as HTMLButtonElement;
+
 const NOTE_PROFILE_STORAGE_KEY = "wobble_note_profile";
 let activeNoteProfile = "";
 try {
@@ -1148,8 +2615,11 @@ const tabnotecompose = document.getElementById("tab-note-compose") as HTMLButton
 const tabnotehistory = document.getElementById("tab-note-history") as HTMLButtonElement;
 const notecomposeview = document.getElementById("note-compose-view") as HTMLElement;
 const notehistoryview = document.getElementById("note-history-view") as HTMLElement;
+const labelnotedrafttitle = document.getElementById("label-note-draft-title") as HTMLElement;
 const notedrafttitle = document.getElementById("note-draft-title") as HTMLInputElement;
+const labelnotedraftcontent = document.getElementById("label-note-draft-content") as HTMLElement;
 const notedraftcontent = document.getElementById("note-draft-content") as HTMLTextAreaElement;
+const labelnoteformatpreview = document.getElementById("label-note-format-preview") as HTMLElement;
 const noteformatpreview = document.getElementById("note-format-preview") as HTMLElement;
 const notecancelbtn = document.getElementById("btn-note-cancel") as HTMLButtonElement;
 const notewebhookbtn = document.getElementById("btn-note-send-webhook") as HTMLButtonElement;
@@ -1172,7 +2642,7 @@ function loadsavedbubblesize(): void {
       void setpetbubblesize(basebubblewidth, basebubbleheight);
     }
   } catch {
-    // 저장된 크기 파싱 실패 시 기본값 유지
+    // 무시
   }
 }
 
@@ -1187,14 +2657,14 @@ function savebubblesize(width: number, height: number): void {
       JSON.stringify({ width: basebubblewidth, height: basebubbleheight }),
     );
   } catch {
-    // localStorage 접근 불가 시 무시
+    // 무시
   }
 }
 
 quickresizetogglebtn.addEventListener("click", () => {
   const isExpanded = basebubblewidth >= 540 || basebubbleheight >= 580;
-  const targetW = isExpanded ? 400 : 620;
-  const targetH = isExpanded ? 480 : 660;
+  const targetW = isExpanded ? DEFAULT_BUBBLE_W : 620;
+  const targetH = isExpanded ? DEFAULT_BUBBLE_H : 660;
   void setpetbubblesize(targetW, targetH).then(([actualW, actualH]) => {
     savebubblesize(actualW, actualH);
   });
@@ -1206,10 +2676,12 @@ function bindresizehandle(el: HTMLElement | null, mode: "nw" | "e" | "s" | "se")
   el.addEventListener("dblclick", (e) => {
     e.preventDefault();
     e.stopPropagation();
-    void setpetbubblesize(400, 480, anchorRightBottom).then(([actualW, actualH]) => {
-      savebubblesize(actualW, actualH);
-      showminitoast("창 크기를 기본값(400×480)으로 복원했습니다.");
-    });
+    void setpetbubblesize(DEFAULT_BUBBLE_W, DEFAULT_BUBBLE_H, anchorRightBottom).then(
+      ([actualW, actualH]) => {
+        savebubblesize(actualW, actualH);
+        showminitoast(t("bubble_resize_restored"));
+      },
+    );
   });
 
   el.addEventListener("mousedown", (e) => {
@@ -1246,9 +2718,7 @@ function bindresizehandle(el: HTMLElement | null, mode: "nw" | "e" | "s" | "se")
     const onUp = () => {
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", onUp);
-      if (rafId) {
-        window.cancelAnimationFrame(rafId);
-      }
+      if (rafId) window.cancelAnimationFrame(rafId);
       void setpetbubblesize(latestW, latestH, anchorRightBottom).then(([actualW, actualH]) => {
         savebubblesize(actualW, actualH);
       });
@@ -1280,7 +2750,7 @@ function updatenoteformatpreview(): void {
   const heading = title ? `## ${formatnowlocal()} — ${title}` : `## ${formatnowlocal()}`;
   noteformatpreview.textContent = content
     ? `${heading}\n\n${content}\n\n---`
-    : `${heading}\n\n(내용을 입력하세요)\n\n---`;
+    : `${heading}\n\n${t("note_preview_empty")}\n\n---`;
   noteconfirmsavebtn.disabled = content.length === 0;
   notewebhookbtn.disabled = content.length === 0;
 }
@@ -1297,7 +2767,7 @@ function rendernotepreviewdata(data: NotePreviewData): void {
   cachednotesdata = data;
   notepanefileel.textContent = data.file_name;
   notepanefileel.title = data.file_path;
-  notehistorylist.innerHTML = "";
+  notehistorylist.replaceChildren();
 
   const query = notehistorysearch.value.trim().toLowerCase();
   const filtered: RecentNoteItem[] = query
@@ -1313,10 +2783,10 @@ function rendernotepreviewdata(data: NotePreviewData): void {
     const empty = document.createElement("p");
     empty.className = "note-history-empty";
     empty.textContent = !data.exists
-      ? `아직 파일이 생성되지 않았습니다.\n저장 시 ${data.file_name}에 기록됩니다.`
+      ? t("note_history_no_file", { file: data.file_name })
       : query
-        ? "검색어와 일치하는 노트가 없습니다."
-        : "아직 기록된 노트가 없습니다.";
+        ? t("note_history_no_match")
+        : t("note_history_empty");
     notehistorylist.append(empty);
     return;
   }
@@ -1331,8 +2801,8 @@ function rendernotepreviewdata(data: NotePreviewData): void {
     ts.className = "mono";
     ts.textContent = item.timestamp;
     meta.append(ts);
-
     card.append(meta);
+
     if (item.title) {
       const ttl = document.createElement("div");
       ttl.className = "note-history-title";
@@ -1350,17 +2820,17 @@ function rendernotepreviewdata(data: NotePreviewData): void {
     const copyhistbtn = document.createElement("button");
     copyhistbtn.type = "button";
     copyhistbtn.className = "note-mini-btn";
-    copyhistbtn.textContent = "복사";
+    copyhistbtn.textContent = t("bubble_btn_copy");
     copyhistbtn.addEventListener("click", () => {
       void setclipboardtext(item.content).then(() => {
-        showminitoast("노트 내용을 복사했습니다.");
+        showminitoast(t("note_copied_toast"));
       });
     });
 
     const quotehistbtn = document.createElement("button");
     quotehistbtn.type = "button";
     quotehistbtn.className = "note-mini-btn";
-    quotehistbtn.textContent = "대화에 인용";
+    quotehistbtn.textContent = t("note_quote_btn");
     quotehistbtn.addEventListener("click", () => {
       const prefix = promptinput.value.trim();
       const quote = item.title ? `[${item.title}]\n${item.content}` : item.content;
@@ -1386,7 +2856,6 @@ async function refreshnotehistory(): Promise<void> {
 
 async function setsidepanelopen(open: boolean): Promise<void> {
   if (sidepanelopen === open) return;
-
   try {
     if (open) {
       const side = await setpetbubblesidepanel(true, SIDE_PANEL_WIDTH);
@@ -1418,9 +2887,7 @@ async function opennotepreview(draft?: { title?: string; content?: string }): Pr
   updatenoteformatpreview();
   switchnotetab(draft ? "compose" : "history");
   await setsidepanelopen(true);
-  if (draft) {
-    notedrafttitle.focus();
-  }
+  if (draft) notedrafttitle.focus();
 }
 
 quicknotepanelbtn.addEventListener("click", () => {
@@ -1431,19 +2898,20 @@ quicknotepanelbtn.addEventListener("click", () => {
   });
 });
 
-notepaneclosebtn.addEventListener("click", () => {
-  void setsidepanelopen(false);
-});
-
+notepaneclosebtn.addEventListener("click", () => void setsidepanelopen(false));
 noteopenfilebtn.addEventListener("click", () => {
   void opennotelocation(false, activeNoteProfile || undefined).catch(showerror);
 });
-
 noteopenfolderbtn.addEventListener("click", () => {
   void opennotelocation(true, activeNoteProfile || undefined).catch(showerror);
 });
 
 noteprofileselect.addEventListener("change", () => {
+  if (!ispro && noteprofileselect.value !== "") {
+    noteprofileselect.value = activeNoteProfile;
+    showprobanner();
+    return;
+  }
   activeNoteProfile = noteprofileselect.value;
   try {
     window.localStorage.setItem(NOTE_PROFILE_STORAGE_KEY, activeNoteProfile);
@@ -1455,92 +2923,31 @@ noteprofileselect.addEventListener("change", () => {
 
 briefingnowbtn.addEventListener("click", async () => {
   briefingalertbar.hidden = true;
-  await setsidepanelopen(true);
-  switchnotetab("history");
-  axbriefingbtn.click();
+  await rundailybriefing();
 });
 
 briefingdismissbtn.addEventListener("click", () => {
   briefingalertbar.hidden = true;
 });
 
-void listen<{ time: string; date: string }>("pet-daily-briefing-reminder", () => {
-  briefingalertbar.hidden = false;
-});
-
 notehistorysearch.addEventListener("input", () => {
-  if (cachednotesdata) {
-    rendernotepreviewdata(cachednotesdata);
-  }
+  if (cachednotesdata) rendernotepreviewdata(cachednotesdata);
+});
+notehistorysearch.addEventListener("keydown", (e) => {
+  if (e.isComposing || e.keyCode === 229) return;
+});
+notedrafttitle.addEventListener("keydown", (e) => {
+  if (e.isComposing || e.keyCode === 229) return;
+});
+notedraftcontent.addEventListener("keydown", (e) => {
+  if (e.isComposing || e.keyCode === 229) return;
 });
 
-axbriefingbtn.addEventListener("click", async () => {
-  if (axbriefingbtn.disabled) return;
-  axbriefingbtn.disabled = true;
-  const origText = axbriefingbtn.textContent;
-  axbriefingbtn.textContent = "⏳ 브리핑 생성 중…";
-
-  try {
-    const now = new Date();
-    const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
-    const todayNotes = (cachednotesdata?.recent_notes ?? []).filter((n) =>
-      n.timestamp.startsWith(today),
-    );
-    const doneTodos = todos.filter((item) => item.done).map((item) => `- [x] ${item.text}`);
-    const pendingTodos = todos.filter((item) => !item.done).map((item) => `- [ ] ${item.text}`);
-    const noteSummaryLines = todayNotes.map((n) =>
-      n.title ? `- **${n.title}**: ${n.content.slice(0, 180)}` : `- ${n.content.slice(0, 180)}`,
-    );
-
-    const rawContext = [
-      `날짜: ${today}`,
-      doneTodos.length ? `완료된 할 일:\n${doneTodos.join("\n")}` : "완료된 할 일: 없음",
-      pendingTodos.length ? `남은 할 일:\n${pendingTodos.join("\n")}` : "남은 할 일: 없음",
-      noteSummaryLines.length ? `오늘의 노트:\n${noteSummaryLines.join("\n")}` : "오늘의 노트: 없음",
-    ].join("\n\n");
-
-    let briefingContent: string;
-    try {
-      const res = await askpetai({
-        mode: "daily_review",
-        prompt: `아래 오늘의 할 일과 노트를 바탕으로 Slack/팀즈에 바로 공유할 수 있는 깔끔한 '데일리 AX 업무 브리핑'(1. 완료 업무, 2. 진행 예정, 3. 주요 메모/인사이트)을 Markdown으로 작성해줘.\n\n${rawContext}`,
-      });
-      briefingContent = res.text;
-    } catch {
-      // API 키 미설정/오프라인 환경에서도 즉시 사용 가능한 로컬 템플릿 폴백
-      briefingContent = [
-        `### 1. 완료 업무 (${doneTodos.length}건)`,
-        doneTodos.length ? doneTodos.join("\n") : "- (완료된 항목 없음)",
-        "",
-        `### 2. 진행 예정 (${pendingTodos.length}건)`,
-        pendingTodos.length ? pendingTodos.join("\n") : "- (남은 항목 없음)",
-        "",
-        `### 3. 오늘의 주요 메모 (${todayNotes.length}건)`,
-        noteSummaryLines.length ? noteSummaryLines.join("\n") : "- (기록된 노트 없음)",
-      ].join("\n");
-    }
-
-    await opennotepreview({
-      title: `${today} 데일리 AX 업무 브리핑`,
-      content: briefingContent,
-    });
-  } catch (err) {
-    showerror(err);
-  } finally {
-    axbriefingbtn.disabled = false;
-    axbriefingbtn.textContent = origText;
-  }
-});
-
-notecancelbtn.addEventListener("click", () => {
-  void setsidepanelopen(false);
-});
-
+notecancelbtn.addEventListener("click", () => void setsidepanelopen(false));
 tabnotecompose.addEventListener("click", () => {
   switchnotetab("compose");
   updatenoteformatpreview();
 });
-
 tabnotehistory.addEventListener("click", () => {
   switchnotetab("history");
   void refreshnotehistory();
@@ -1558,19 +2965,11 @@ notewebhookbtn.addEventListener("click", async () => {
       title: notedrafttitle.value.trim() || undefined,
       content,
     });
-    showminitoast("📤 웹훅으로 전송했습니다!");
+    showminitoast(t("s9_webhook_sent"));
   } catch (err) {
     showerror(err);
   } finally {
     notewebhookbtn.disabled = notedraftcontent.value.trim().length === 0;
-  }
-});
-
-attachnotesbtn.addEventListener("click", () => {
-  attachnotes = !attachnotes;
-  attachnotesbtn.setAttribute("aria-pressed", String(attachnotes));
-  if (attachnotes) {
-    showminitoast("📚 내 노트 참고 모드가 켜졌습니다.");
   }
 });
 
@@ -1605,36 +3004,7 @@ bindresizehandle(resizehandlese, "se");
 loadsavedbubblesize();
 updatenoteformatpreview();
 
-// ==================== 대화 기록 영구 저장, 클립보드 이미지 붙여넣기, 펫 드롭 연동 ====================
-
-const CHAT_HISTORY_STORAGE_KEY = "wobble_bubble_chat_history";
-
-function savechathistory(): void {
-  try {
-    const trimmed = messages.slice(-MAX_CHAT_MESSAGES);
-    window.localStorage.setItem(CHAT_HISTORY_STORAGE_KEY, JSON.stringify(trimmed));
-  } catch {
-    // localStorage 접근 불가 시 무시
-  }
-}
-
-function loadchathistory(): void {
-  try {
-    const raw = window.localStorage.getItem(CHAT_HISTORY_STORAGE_KEY);
-    if (!raw) return;
-    const parsed = JSON.parse(raw) as ChatMessageItem[];
-    if (Array.isArray(parsed) && parsed.length > 0) {
-      messages = parsed.slice(-MAX_CHAT_MESSAGES);
-      renderchatthread();
-    }
-  } catch {
-    // 손상된 기록 무시
-  }
-}
-
-loadchathistory();
-
-// 입력창에 클립보드 이미지 붙여넣기(Ctrl+V) 지원
+// 클립보드 이미지 붙여넣기(Ctrl+V)
 promptinput.addEventListener("paste", (event) => {
   const items = event.clipboardData?.items;
   if (!items) return;
@@ -1655,9 +3025,9 @@ promptinput.addEventListener("paste", (event) => {
         base64_png: dataUrl,
         width: img.naturalWidth || 0,
         height: img.naturalHeight || 0,
-        target_title: "📋 클립보드 이미지",
+        target_title: t("clipboard_image_title"),
       });
-      showminitoast("클립보드 이미지를 첨부했습니다.");
+      showminitoast(t("clipboard_image_toast"));
     };
     img.src = dataUrl;
   };
@@ -1677,7 +3047,7 @@ void listen<DroppedPetPayload>("pet-dropped-payload", (event) => {
         height: img.naturalHeight || 0,
         target_title: `🐾 ${payload.title}`,
       });
-      showminitoast(`드롭한 이미지(${payload.title})를 첨부했습니다.`);
+      showminitoast(t("dropped_image_toast", { name: payload.title }));
       promptinput.focus();
     };
     img.src = dataUrl;
@@ -1685,13 +3055,12 @@ void listen<DroppedPetPayload>("pet-dropped-payload", (event) => {
     const prefix = promptinput.value.trim();
     promptinput.value = prefix ? `${prefix}\n\n${payload.text}` : payload.text;
     resizeinput();
-    showminitoast(`드롭한 내용(${payload.title})을 입력창에 불러왔습니다.`);
+    showminitoast(t("dropped_text_toast", { name: payload.title }));
     promptinput.focus();
   }
 });
 
-// ==================== 대화 집중 모드, 고스트 모드, 꼬리 위치 추적 ====================
-
+// 대화 집중 모드, 고스트 모드, 꼬리 위치 추적
 const CHAT_FOCUS_STORAGE_KEY = "wobble_bubble_chat_focus";
 
 function applychatfocusmode(collapsed: boolean): void {
@@ -1700,7 +3069,7 @@ function applychatfocusmode(collapsed: boolean): void {
   try {
     window.localStorage.setItem(CHAT_FOCUS_STORAGE_KEY, String(collapsed));
   } catch {
-    // localStorage 접근 불가 시 무시
+    // 무시
   }
 }
 
@@ -1723,7 +3092,7 @@ quickghostbtn.addEventListener("click", () => {
   void toggleghostmode().then((enabled) => {
     applyghostui(enabled);
     if (enabled) {
-      showminitoast("고스트 모드 켜짐 (해제: Ctrl+Shift+G 또는 트레이 메뉴)");
+      showminitoast(t("bubble_ghost_on_toast"));
     }
   });
 });
