@@ -1,7 +1,8 @@
 import { getresolvedlang, t } from "../shared/i18n";
-import type { CustomSkill } from "../shared/settings";
+import type { AxWorkflow, CustomSkill } from "../shared/settings";
+import { getBuiltinWorkflows } from "./workflow-runner";
 
-/** 슬래시(/) 명령 항목 (F41) */
+/** 슬래시(/) 명령 항목 (F41, F45 /wf) */
 export interface SlashCommandItem {
   id: string;
   cmd: string;
@@ -13,10 +14,15 @@ export interface SlashCommandItem {
   includeScreen?: boolean;
   isBriefing?: boolean;
   customPrompt?: string;
+  workflow?: AxWorkflow;
+  stepCount?: number;
 }
 
-/** 내장 7종 + 커스텀 스킬 기반 슬래시 명령 목록을 반환한다. */
-export function buildslashcommands(customSkills: CustomSkill[]): SlashCommandItem[] {
+/** 내장 7종 + 커스텀 스킬 + /wf AX 워크플로우 기반 슬래시 명령 목록을 반환한다. */
+export function buildslashcommands(
+  customSkills: CustomSkill[],
+  customWorkflows: AxWorkflow[] = [],
+): SlashCommandItem[] {
   const builtins: SlashCommandItem[] = [
     {
       id: "builtin_translate",
@@ -102,7 +108,27 @@ export function buildslashcommands(customSkills: CustomSkill[]): SlashCommandIte
     };
   });
 
-  return [...builtins, ...customs];
+  const builtinsWf: SlashCommandItem[] = getBuiltinWorkflows().map((wf, idx) => ({
+    id: `wf_${wf.id}`,
+    cmd: `/wf-${idx + 1}`,
+    alias: `/워크플로우 ${wf.name}`,
+    description: `${wf.name} (${t("slash_wf_steps_badge", { count: wf.steps.length })})`,
+    isPro: wf.isPro,
+    workflow: wf,
+    stepCount: wf.steps.length,
+  }));
+
+  const customsWf: SlashCommandItem[] = customWorkflows.slice(0, 4).map((wf, idx) => ({
+    id: `wf_custom_${wf.id || idx}`,
+    cmd: `/wf-${wf.name.trim().replace(/\s+/g, "-") || idx + 1}`,
+    alias: `/워크플로우 ${wf.name}`,
+    description: `${wf.name} (${t("slash_wf_steps_badge", { count: wf.steps.length })})`,
+    isPro: true,
+    workflow: wf,
+    stepCount: wf.steps.length,
+  }));
+
+  return [...builtins, ...customs, ...builtinsWf, ...customsWf];
 }
 
 /** 선두 '/' 검색어로 명령 목록을 필터링한다. */

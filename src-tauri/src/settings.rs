@@ -366,6 +366,509 @@ pub const MAX_KNOWLEDGE_FOLDERS: usize = 3;
 /// Ollama 기본 엔드포인트
 pub const DEFAULT_OLLAMA_BASE_URL: &str = "http://localhost:11434";
 
+// ===================================================================
+// v0.6 F43: 로컬 MCP(stdio) 서버 설정
+// ===================================================================
+
+/// MCP 서버 최대 등록 개수 (Free 1 / Pro 3 — 런타임 투영은 `mcp_server_limit`)
+pub const MAX_MCP_SERVERS: usize = 3;
+/// MCP 서버 이름 최대 길이
+pub const MAX_MCP_NAME_CHARS: usize = 32;
+/// MCP 실행 명령 최대 길이
+pub const MAX_MCP_COMMAND_CHARS: usize = 260;
+/// MCP 인자·환경변수 최대 개수
+pub const MAX_MCP_ARGS: usize = 16;
+pub const MAX_MCP_ENV: usize = 16;
+
+/// 엔타이틀먼트별 MCP 서버 사용 개수 (Free 1 / Pro 3)
+pub fn mcp_server_limit(is_pro: bool) -> usize {
+    if is_pro { MAX_MCP_SERVERS } else { 1 }
+}
+
+/// 엔타이틀먼트별 MCP 도구 호출 최대 라운드 (Free 1 / Pro 3)
+pub fn mcp_max_rounds(is_pro: bool) -> u32 {
+    if is_pro { 3 } else { 1 }
+}
+
+/// 저장/런타임 MCP 환경변수 (`is_secret`이면 디스크 "dpapi:...", 메모리 평문 — Debug 마스킹 V26)
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StoredMcpEnvVar {
+    pub key: String,
+    pub is_secret: bool,
+    pub value: String,
+}
+
+impl std::fmt::Debug for StoredMcpEnvVar {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let value = if self.is_secret {
+            mask_api_key(&self.value)
+        } else {
+            self.value.clone()
+        };
+        f.debug_struct("StoredMcpEnvVar")
+            .field("key", &self.key)
+            .field("is_secret", &self.is_secret)
+            .field("value", &value)
+            .finish()
+    }
+}
+
+/// UI 조회용 MCP 환경변수 (시크릿은 마스킹 값만 노출)
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct McpEnvVarView {
+    pub key: String,
+    pub is_secret: bool,
+    pub value_display: String,
+    pub has_value: bool,
+}
+
+/// UI 수정용 MCP 환경변수 (`value_update`가 None/공백이면 기존 값 유지)
+#[derive(Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct McpEnvVarInput {
+    pub key: String,
+    pub is_secret: bool,
+    pub value_update: Option<String>,
+    pub clear_value: bool,
+}
+
+impl std::fmt::Debug for McpEnvVarInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("McpEnvVarInput")
+            .field("key", &self.key)
+            .field("is_secret", &self.is_secret)
+            .field("value_update", &self.value_update.as_deref().map(mask_api_key))
+            .field("clear_value", &self.clear_value)
+            .finish()
+    }
+}
+
+/// 저장/런타임 MCP 서버 설정 (Debug는 env 마스킹 수동 구현)
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StoredMcpServerConfig {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+    pub command: String,
+    pub args: Vec<String>,
+    pub cwd: Option<String>,
+    pub env: Vec<StoredMcpEnvVar>,
+}
+
+impl std::fmt::Debug for StoredMcpServerConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StoredMcpServerConfig")
+            .field("id", &self.id)
+            .field("name", &self.name)
+            .field("enabled", &self.enabled)
+            .field("command", &self.command)
+            .field("args", &self.args)
+            .field("cwd", &self.cwd)
+            .field("env", &self.env)
+            .finish()
+    }
+}
+
+impl StoredMcpServerConfig {
+    /// UI 조회 뷰로 변환한다. (시크릿 값은 `mask_api_key`만 반환 — V26)
+    pub fn to_view(&self) -> McpServerConfigView {
+        McpServerConfigView {
+            id: self.id.clone(),
+            name: self.name.clone(),
+            enabled: self.enabled,
+            command: self.command.clone(),
+            args: self.args.clone(),
+            cwd: self.cwd.clone(),
+            env: self
+                .env
+                .iter()
+                .map(|e| McpEnvVarView {
+                    key: e.key.clone(),
+                    is_secret: e.is_secret,
+                    value_display: if e.is_secret {
+                        mask_api_key(&e.value)
+                    } else {
+                        e.value.clone()
+                    },
+                    has_value: !e.value.is_empty(),
+                })
+                .collect(),
+        }
+    }
+}
+
+/// UI 조회용 MCP 서버 설정
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct McpServerConfigView {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+    pub command: String,
+    pub args: Vec<String>,
+    pub cwd: Option<String>,
+    pub env: Vec<McpEnvVarView>,
+}
+
+/// UI 수정/테스트용 MCP 서버 설정 (`test_mcp_server`·`save_ai_settings` 공용)
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct McpServerConfigInput {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+    pub command: String,
+    pub args: Vec<String>,
+    pub cwd: Option<String>,
+    pub env: Vec<McpEnvVarInput>,
+}
+
+/// MCP 서버 입력을 기존 저장값(같은 id)과 병합한다. (미입력 시크릿은 기존 DPAPI 값 유지)
+pub fn merge_mcp_server_input(
+    previous: &[StoredMcpServerConfig],
+    input: McpServerConfigInput,
+) -> StoredMcpServerConfig {
+    let prev = previous.iter().find(|p| !input.id.trim().is_empty() && p.id == input.id.trim());
+    let env = input
+        .env
+        .into_iter()
+        .map(|e| {
+            let key = e.key.trim().to_string();
+            let prev_value = prev
+                .and_then(|p| p.env.iter().find(|pe| pe.key == key))
+                .map(|pe| pe.value.clone())
+                .unwrap_or_default();
+            let value = if e.clear_value {
+                String::new()
+            } else if let Some(v) = e.value_update.as_deref().filter(|v| !v.trim().is_empty()) {
+                v.to_string()
+            } else {
+                prev_value
+            };
+            StoredMcpEnvVar {
+                key,
+                is_secret: e.is_secret,
+                value,
+            }
+        })
+        .collect();
+    StoredMcpServerConfig {
+        id: input.id.trim().to_string(),
+        name: input.name,
+        enabled: input.enabled,
+        command: input.command,
+        args: input.args,
+        cwd: input.cwd,
+        env,
+    }
+}
+
+/// MCP 서버 설정 1건을 검증한다. (빈 이름/명령·길이·개수 초과 E26)
+pub(crate) fn validate_mcp_server(server: &StoredMcpServerConfig) -> Result<(), String> {
+    const ERR: &str = "E26:MCP_INVALID_CONFIG";
+    let name_len = server.name.trim().chars().count();
+    let cmd_len = server.command.trim().chars().count();
+    if !(1..=MAX_MCP_NAME_CHARS).contains(&name_len) || !(1..=MAX_MCP_COMMAND_CHARS).contains(&cmd_len) {
+        return Err(ERR.into());
+    }
+    if server.args.len() > MAX_MCP_ARGS || server.env.len() > MAX_MCP_ENV {
+        return Err(ERR.into());
+    }
+    let mut keys: Vec<String> = Vec::new();
+    for e in &server.env {
+        let k = e.key.trim();
+        if k.is_empty() || k.contains('=') || k.contains('\0') || keys.iter().any(|x| x.eq_ignore_ascii_case(k)) {
+            return Err(ERR.into());
+        }
+        keys.push(k.to_string());
+    }
+    if let Some(cwd) = server.cwd.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
+        if !std::path::Path::new(cwd).is_absolute() {
+            return Err(ERR.into());
+        }
+    }
+    Ok(())
+}
+
+// ===================================================================
+// v0.6 F44: 비침습 음성(STT/TTS) 설정
+// ===================================================================
+
+/// STT 프로바이더 3종
+pub const STT_PROVIDERS: [&str; 3] = ["active_openai", "local_whisper", "custom_endpoint"];
+/// STT 언어 3종
+pub const STT_LANGS: [&str; 3] = ["auto", "ko", "en"];
+
+/// 디스크 저장 & 런타임 음성 설정 (`stt_api_key`는 DPAPI 암호화, Debug 마스킹 — V26)
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StoredVoiceSettings {
+    pub stt_enabled: bool,
+    pub stt_provider: String,
+    pub stt_base_url: String,
+    pub stt_model: String,
+    pub stt_lang: String,
+    pub stt_auto_send: bool,
+    pub stt_api_key: String,
+    pub voice_shortcut: String,
+    pub tts_enabled: bool,
+    pub tts_auto_read: bool,
+    pub tts_voice: String,
+    pub tts_rate: f32,
+}
+
+impl Default for StoredVoiceSettings {
+    fn default() -> Self {
+        Self {
+            stt_enabled: false,
+            stt_provider: "active_openai".into(),
+            stt_base_url: String::new(),
+            stt_model: "whisper-1".into(),
+            stt_lang: "auto".into(),
+            stt_auto_send: false,
+            stt_api_key: String::new(),
+            voice_shortcut: String::new(),
+            tts_enabled: true,
+            tts_auto_read: false,
+            tts_voice: String::new(),
+            tts_rate: 1.0,
+        }
+    }
+}
+
+impl std::fmt::Debug for StoredVoiceSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StoredVoiceSettings")
+            .field("stt_enabled", &self.stt_enabled)
+            .field("stt_provider", &self.stt_provider)
+            .field("stt_base_url", &self.stt_base_url)
+            .field("stt_model", &self.stt_model)
+            .field("stt_lang", &self.stt_lang)
+            .field("stt_api_key", &mask_api_key(&self.stt_api_key))
+            .field("voice_shortcut", &self.voice_shortcut)
+            .field("tts_enabled", &self.tts_enabled)
+            .field("tts_auto_read", &self.tts_auto_read)
+            .field("tts_rate", &self.tts_rate)
+            .finish_non_exhaustive()
+    }
+}
+
+impl StoredVoiceSettings {
+    /// 허용 범위를 벗어난 값을 보정한다.
+    fn normalized(mut self) -> Self {
+        let d = Self::default();
+        let provider = self.stt_provider.trim().to_ascii_lowercase();
+        self.stt_provider = if STT_PROVIDERS.contains(&provider.as_str()) { provider } else { d.stt_provider };
+        let lang = self.stt_lang.trim().to_ascii_lowercase();
+        self.stt_lang = if STT_LANGS.contains(&lang.as_str()) { lang } else { d.stt_lang };
+        self.stt_base_url = self.stt_base_url.trim().trim_end_matches('/').to_string();
+        self.stt_model = self.stt_model.trim().chars().take(64).collect();
+        if self.stt_model.is_empty() {
+            self.stt_model = d.stt_model;
+        }
+        self.stt_api_key = self.stt_api_key.trim().to_string();
+        let vs = self.voice_shortcut.trim().to_string();
+        self.voice_shortcut = if is_reserved_global_shortcut(&vs) { String::new() } else { vs };
+        self.tts_voice = self.tts_voice.trim().chars().take(120).collect();
+        self.tts_rate = if self.tts_rate.is_finite() { self.tts_rate.clamp(0.7, 1.5) } else { 1.0 };
+        self
+    }
+
+    /// UI 조회 뷰로 변환한다. (평문 `stt_api_key` 미포함)
+    pub fn to_view(&self) -> VoiceSettingsView {
+        VoiceSettingsView {
+            stt_enabled: self.stt_enabled,
+            stt_provider: self.stt_provider.clone(),
+            stt_base_url: self.stt_base_url.clone(),
+            stt_model: self.stt_model.clone(),
+            stt_lang: self.stt_lang.clone(),
+            stt_auto_send: self.stt_auto_send,
+            has_stt_api_key: !self.stt_api_key.is_empty(),
+            stt_api_key_masked: mask_api_key(&self.stt_api_key),
+            voice_shortcut: self.voice_shortcut.clone(),
+            tts_enabled: self.tts_enabled,
+            tts_auto_read: self.tts_auto_read,
+            tts_voice: self.tts_voice.clone(),
+            tts_rate: self.tts_rate,
+        }
+    }
+
+    /// UI 입력과 기존 값을 병합한다. (키 미입력 시 기존 DPAPI 키 유지)
+    fn merged_with(&self, input: VoiceSettingsUpdateInput) -> Self {
+        let stt_api_key = if input.clear_stt_api_key {
+            String::new()
+        } else if let Some(k) = input.stt_api_key_update.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
+            k.to_string()
+        } else {
+            self.stt_api_key.clone()
+        };
+        Self {
+            stt_enabled: input.stt_enabled,
+            stt_provider: input.stt_provider,
+            stt_base_url: input.stt_base_url,
+            stt_model: input.stt_model,
+            stt_lang: input.stt_lang,
+            stt_auto_send: input.stt_auto_send,
+            stt_api_key,
+            voice_shortcut: input.voice_shortcut,
+            tts_enabled: input.tts_enabled,
+            tts_auto_read: input.tts_auto_read,
+            tts_voice: input.tts_voice,
+            tts_rate: input.tts_rate,
+        }
+    }
+}
+
+/// UI 조회용 음성 설정 뷰 (평문 키 없음)
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct VoiceSettingsView {
+    pub stt_enabled: bool,
+    pub stt_provider: String,
+    pub stt_base_url: String,
+    pub stt_model: String,
+    pub stt_lang: String,
+    pub stt_auto_send: bool,
+    pub has_stt_api_key: bool,
+    pub stt_api_key_masked: String,
+    pub voice_shortcut: String,
+    pub tts_enabled: bool,
+    pub tts_auto_read: bool,
+    pub tts_voice: String,
+    pub tts_rate: f32,
+}
+
+/// UI 수정 입력 DTO (Debug는 `stt_api_key_update` 마스킹 수동 구현)
+#[derive(Clone, Deserialize)]
+#[serde(default)]
+pub struct VoiceSettingsUpdateInput {
+    pub stt_enabled: bool,
+    pub stt_provider: String,
+    pub stt_base_url: String,
+    pub stt_model: String,
+    pub stt_lang: String,
+    pub stt_auto_send: bool,
+    pub stt_api_key_update: Option<String>,
+    pub clear_stt_api_key: bool,
+    pub voice_shortcut: String,
+    pub tts_enabled: bool,
+    pub tts_auto_read: bool,
+    pub tts_voice: String,
+    pub tts_rate: f32,
+}
+
+impl Default for VoiceSettingsUpdateInput {
+    fn default() -> Self {
+        let d = StoredVoiceSettings::default();
+        Self {
+            stt_enabled: d.stt_enabled,
+            stt_provider: d.stt_provider,
+            stt_base_url: d.stt_base_url,
+            stt_model: d.stt_model,
+            stt_lang: d.stt_lang,
+            stt_auto_send: d.stt_auto_send,
+            stt_api_key_update: None,
+            clear_stt_api_key: false,
+            voice_shortcut: d.voice_shortcut,
+            tts_enabled: d.tts_enabled,
+            tts_auto_read: d.tts_auto_read,
+            tts_voice: d.tts_voice,
+            tts_rate: d.tts_rate,
+        }
+    }
+}
+
+impl std::fmt::Debug for VoiceSettingsUpdateInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VoiceSettingsUpdateInput")
+            .field("stt_enabled", &self.stt_enabled)
+            .field("stt_provider", &self.stt_provider)
+            .field("stt_base_url", &self.stt_base_url)
+            .field("stt_api_key_update", &self.stt_api_key_update.as_deref().map(mask_api_key))
+            .field("clear_stt_api_key", &self.clear_stt_api_key)
+            .field("voice_shortcut", &self.voice_shortcut)
+            .finish_non_exhaustive()
+    }
+}
+
+// ===================================================================
+// v0.6 F45: 다단계 AX 워크플로우
+// ===================================================================
+
+/// 커스텀 워크플로우 최대 개수 (Pro)
+pub const MAX_AX_WORKFLOWS: usize = 4;
+/// 허용 단계 종류 5종
+pub const AX_STEP_KINDS: [&str; 5] = ["ai_prompt", "extract_todos", "save_note", "send_webhook", "copy_clipboard"];
+const MAX_WORKFLOW_NAME_CHARS: usize = 24;
+const MAX_WORKFLOW_DESC_CHARS: usize = 80;
+const MAX_STEP_LABEL_CHARS: usize = 24;
+const MAX_STEP_PROMPT_CHARS: usize = 1_500;
+
+/// 워크플로우 단계 1개
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AxWorkflowStep {
+    /// "ai_prompt" | "extract_todos" | "save_note" | "send_webhook" | "copy_clipboard"
+    pub kind: String,
+    /// 최대 24자
+    pub label: String,
+    /// 최대 1,500자 ("{{input}}" 치환)
+    pub prompt_template: Option<String>,
+    pub note_profile: Option<String>,
+}
+
+/// 다단계 AX 워크플로우 (2..=3단계 고정)
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AxWorkflow {
+    pub id: String,
+    /// 최대 24자
+    pub name: String,
+    /// 최대 80자
+    pub description: String,
+    pub steps: Vec<AxWorkflowStep>,
+}
+
+/// 커스텀 워크플로우 목록을 검증한다. (최대 4개, 2~3단계, 허용 5종, 길이 상한 — 위반 시 E29)
+pub(crate) fn validate_ax_workflows(workflows: &[AxWorkflow]) -> Result<(), String> {
+    if workflows.len() > MAX_AX_WORKFLOWS {
+        return Err("E29:WORKFLOWS_MAX_4".into());
+    }
+    let mut ids: Vec<&str> = Vec::new();
+    for wf in workflows {
+        const ERR: &str = "E29:INVALID_WORKFLOW";
+        let name_len = wf.name.trim().chars().count();
+        if !(1..=MAX_WORKFLOW_NAME_CHARS).contains(&name_len)
+            || wf.description.trim().chars().count() > MAX_WORKFLOW_DESC_CHARS
+            || !(2..=3).contains(&wf.steps.len())
+        {
+            return Err(ERR.into());
+        }
+        if !wf.id.is_empty() {
+            if ids.contains(&wf.id.as_str()) {
+                return Err(ERR.into());
+            }
+            ids.push(wf.id.as_str());
+        }
+        for step in &wf.steps {
+            if !AX_STEP_KINDS.contains(&step.kind.as_str())
+                || step.label.trim().chars().count() > MAX_STEP_LABEL_CHARS
+            {
+                return Err(ERR.into());
+            }
+            let prompt_len = step
+                .prompt_template
+                .as_deref()
+                .map(|p| p.trim().chars().count())
+                .unwrap_or(0);
+            if prompt_len > MAX_STEP_PROMPT_CHARS || (step.kind == "ai_prompt" && prompt_len == 0) {
+                return Err(ERR.into());
+            }
+        }
+    }
+    Ok(())
+}
+
 /// 내부 저장/런타임 전용 프로바이더 설정 (디스크: api_key는 "dpapi:...", 메모리: 복호화 평문)
 /// 절대 UI 커맨드 반환값이나 이벤트 페이로드로 직접 직렬화하지 않는다.
 /// Debug는 평문 키 노출 방지를 위해 수동 구현(마스킹)한다. (V26)
@@ -433,6 +936,12 @@ pub struct AiSettings {
     pub ai_role: String,
     /// 사용자 정의 퀵 스킬 칩 목록 (최대 4개, Pro 전용)
     pub custom_skills: Vec<CustomSkill>,
+    /// v0.6 F43: 로컬 MCP(stdio) 서버 목록 (Free 1 / Pro 3)
+    pub mcp_servers: Vec<StoredMcpServerConfig>,
+    /// v0.6 F44: 음성(STT/TTS) 설정
+    pub voice: StoredVoiceSettings,
+    /// v0.6 F45: 커스텀 AX 워크플로우 (Pro 최대 4개)
+    pub ax_workflows: Vec<AxWorkflow>,
 
     // --- v0.4 레거시 마이그레이션 전용 (역직렬화 시에만 읽고, 저장 시 직렬화 제외) ---
     #[serde(skip_serializing)]
@@ -480,13 +989,17 @@ impl std::fmt::Debug for AiSettings {
             .field("knowledge_folders", &self.knowledge_folders)
             .field("save_chat_history", &self.save_chat_history)
             .field("ai_role", &self.ai_role)
+            .field("mcp_servers", &self.mcp_servers)
+            .field("voice", &self.voice)
+            .field("ax_workflows", &self.ax_workflows.len())
             .field("legacy_api_key", &mask_api_key(&self.api_key))
             .finish_non_exhaustive()
     }
 }
 
 /// UI 반환 및 `ai-settings-changed` 이벤트 전용 뷰 (평문 키 완전 차단)
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+/// v0.6: `tts_rate: f32` 포함으로 `Eq`는 derive하지 않는다.
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct AiSettingsView {
     pub provider: String,
     pub provider_configs: BTreeMap<String, ProviderConfigView>,
@@ -504,6 +1017,9 @@ pub struct AiSettingsView {
     pub save_chat_history: bool,
     pub ai_role: String,
     pub custom_skills: Vec<CustomSkill>,
+    pub mcp_servers: Vec<McpServerConfigView>,
+    pub voice: VoiceSettingsView,
+    pub ax_workflows: Vec<AxWorkflow>,
 }
 
 /// save_ai_settings / test_ai_connection / list_ai_models 입력 DTO
@@ -525,6 +1041,10 @@ pub struct AiSettingsUpdateInput {
     pub save_chat_history: bool,
     pub ai_role: String,
     pub custom_skills: Vec<CustomSkill>,
+    /// v0.6: None(필드 생략)이면 기존 값 보존 — 프로바이더만 저장하는 호출의 데이터 소실 방지
+    pub mcp_servers: Option<Vec<McpServerConfigInput>>,
+    pub voice: Option<VoiceSettingsUpdateInput>,
+    pub ax_workflows: Option<Vec<AxWorkflow>>,
 }
 
 impl Default for AiSettingsUpdateInput {
@@ -545,6 +1065,9 @@ impl Default for AiSettingsUpdateInput {
             save_chat_history: d.save_chat_history,
             ai_role: d.ai_role,
             custom_skills: d.custom_skills,
+            mcp_servers: None,
+            voice: None,
+            ax_workflows: None,
         }
     }
 }
@@ -584,6 +1107,9 @@ impl Default for AiSettings {
             save_chat_history: true,
             ai_role: "general".into(),
             custom_skills: Vec::new(),
+            mcp_servers: Vec::new(),
+            voice: StoredVoiceSettings::default(),
+            ax_workflows: Vec::new(),
             api_key: String::new(),
             model: String::new(),
             base_url: String::new(),
@@ -702,6 +1228,43 @@ impl AiSettings {
             skill.label = skill.label.trim().to_string();
             skill.prompt = skill.prompt.trim().to_string();
         }
+        // v0.6 F43: MCP 서버 공백 정리·ID 보정 (개수·길이 검증은 validate_ai_settings에서 E26)
+        let mut used_ids: Vec<String> = Vec::new();
+        for (idx, server) in self.mcp_servers.iter_mut().enumerate() {
+            server.id = server.id.trim().to_string();
+            if server.id.is_empty() || used_ids.contains(&server.id) {
+                let mut n = idx + 1;
+                while used_ids.contains(&format!("mcp_{n}")) {
+                    n += 1;
+                }
+                server.id = format!("mcp_{n}");
+            }
+            used_ids.push(server.id.clone());
+            server.name = server.name.trim().to_string();
+            server.command = server.command.trim().to_string();
+            server.args = server.args.iter().map(|a| a.trim().to_string()).filter(|a| !a.is_empty()).collect();
+            server.cwd = server.cwd.as_deref().map(str::trim).filter(|c| !c.is_empty()).map(str::to_string);
+            for e in server.env.iter_mut() {
+                e.key = e.key.trim().to_string();
+            }
+        }
+        // v0.6 F44: 음성 설정 보정 (tts_rate 0.7..=1.5)
+        self.voice = self.voice.normalized();
+        // v0.6 F45: 워크플로우 공백 정리·ID 보정
+        for (idx, wf) in self.ax_workflows.iter_mut().enumerate() {
+            wf.id = wf.id.trim().to_string();
+            if wf.id.is_empty() {
+                wf.id = format!("wf_{}", idx + 1);
+            }
+            wf.name = wf.name.trim().to_string();
+            wf.description = wf.description.trim().to_string();
+            for step in wf.steps.iter_mut() {
+                step.kind = step.kind.trim().to_ascii_lowercase();
+                step.label = step.label.trim().to_string();
+                step.prompt_template = step.prompt_template.as_deref().map(str::trim).filter(|p| !p.is_empty()).map(str::to_string);
+                step.note_profile = step.note_profile.as_deref().map(str::trim).filter(|p| !p.is_empty()).map(str::to_string);
+            }
+        }
         self
     }
 
@@ -757,6 +1320,9 @@ impl AiSettings {
             save_chat_history: self.save_chat_history,
             ai_role: self.ai_role.clone(),
             custom_skills: self.custom_skills.clone(),
+            mcp_servers: self.mcp_servers.iter().map(StoredMcpServerConfig::to_view).collect(),
+            voice: self.voice.to_view(),
+            ax_workflows: self.ax_workflows.clone(),
         }
     }
 
@@ -816,6 +1382,17 @@ impl AiSettings {
                 slot.api_key = dpapi::protect(&slot.api_key)?;
             }
         }
+        // v0.6: MCP 시크릿 환경변수·커스텀 STT 키도 DPAPI 암호화 (V26)
+        for server in stored.mcp_servers.iter_mut() {
+            for e in server.env.iter_mut() {
+                if e.is_secret && !e.value.is_empty() {
+                    e.value = dpapi::protect(&e.value)?;
+                }
+            }
+        }
+        if !stored.voice.stt_api_key.is_empty() {
+            stored.voice.stt_api_key = dpapi::protect(&stored.voice.stt_api_key)?;
+        }
         Ok(stored)
     }
 }
@@ -864,6 +1441,19 @@ pub fn merge_ai_update(previous: &AiSettings, input: AiSettingsUpdateInput) -> A
         save_chat_history: input.save_chat_history,
         ai_role: input.ai_role,
         custom_skills: input.custom_skills,
+        // v0.6: None이면 이전 값 보존 (데이터 소실 방지)
+        mcp_servers: match input.mcp_servers {
+            Some(list) => list
+                .into_iter()
+                .map(|s| merge_mcp_server_input(&previous.mcp_servers, s))
+                .collect(),
+            None => previous.mcp_servers.clone(),
+        },
+        voice: match input.voice {
+            Some(v) => previous.voice.merged_with(v),
+            None => previous.voice.clone(),
+        },
+        ax_workflows: input.ax_workflows.unwrap_or_else(|| previous.ax_workflows.clone()),
         api_key: String::new(),
         model: String::new(),
         base_url: String::new(),
@@ -999,7 +1589,7 @@ pub(crate) fn is_reserved_global_shortcut(shortcut: &str) -> bool {
     })
 }
 
-/// 4종 전역 단축키(spotlight/bubble/ghost/quick_clipboard)의 예약 키·중복을 검사한다. (V35, E19 일원화)
+/// 전역 단축키(v0.6: spotlight/bubble/ghost/quick_clipboard/voice 5종)의 예약 키·중복을 검사한다. (V35·V38, E19 일원화)
 pub(crate) fn check_shortcut_conflicts(shortcuts: &[&str]) -> Result<(), String> {
     let mut seen: Vec<String> = Vec::new();
     for s in shortcuts {
@@ -1219,6 +1809,29 @@ pub fn load_ai(app: &AppHandle) -> AiSettings {
             Err(_) => slot.api_key.clear(),
         }
     }
+    // v0.6: MCP 시크릿 환경변수·커스텀 STT 키 복호화 (실패 시 빈 값 폴백)
+    for server in ai.mcp_servers.iter_mut() {
+        for e in server.env.iter_mut() {
+            if e.is_secret && !e.value.is_empty() {
+                match dpapi::unprotect_or_legacy(&e.value) {
+                    Ok((plain, migrated)) => {
+                        e.value = plain;
+                        needs_persist |= migrated;
+                    }
+                    Err(_) => e.value.clear(),
+                }
+            }
+        }
+    }
+    if !ai.voice.stt_api_key.trim().is_empty() {
+        match dpapi::unprotect_or_legacy(&ai.voice.stt_api_key) {
+            Ok((plain, migrated)) => {
+                ai.voice.stt_api_key = plain;
+                needs_persist |= migrated;
+            }
+            Err(_) => ai.voice.stt_api_key.clear(),
+        }
+    }
     let ai = ai.normalized();
     if needs_persist {
         // 레거시 평문 최상위 키는 skip_serializing으로 settings.json에서 영구 제거된다
@@ -1358,6 +1971,28 @@ pub(crate) fn check_ai_pro_write(
     {
         return Err("E10:PRO_REQUIRED".into());
     }
+    // v0.6 F43: Free는 MCP 서버 1개까지만 새로 추가 가능 (기존 Pro 시절 서버 유지·삭제는 허용)
+    let adds_server = next
+        .mcp_servers
+        .iter()
+        .any(|s| !previous.mcp_servers.iter().any(|p| p.id == s.id));
+    if adds_server && next.mcp_servers.len() > mcp_server_limit(false) {
+        return Err("E10:PRO_REQUIRED".into());
+    }
+    // v0.6 F44: 전역 음성 단축키·응답 자동 읽기는 Pro 전용
+    if !next.voice.voice_shortcut.is_empty()
+        && normalize_shortcut_key(&next.voice.voice_shortcut)
+            != normalize_shortcut_key(&previous.voice.voice_shortcut)
+    {
+        return Err("E10:PRO_REQUIRED".into());
+    }
+    if next.voice.tts_auto_read && !previous.voice.tts_auto_read {
+        return Err("E10:PRO_REQUIRED".into());
+    }
+    // v0.6 F45: 커스텀 워크플로우는 Pro 전용 (기존 값 그대로 두거나 비우는 저장은 허용 — V30)
+    if !next.ax_workflows.is_empty() && next.ax_workflows != previous.ax_workflows {
+        return Err("E10:PRO_REQUIRED".into());
+    }
     Ok(())
 }
 
@@ -1373,7 +2008,21 @@ pub(crate) fn validate_ai_settings(
         &next.bubble_shortcut,
         &next.ghost_shortcut,
         &next.quick_clipboard_shortcut,
+        &next.voice.voice_shortcut,
     ])?;
+    // v0.6 F43: MCP 서버 설정 (E26)
+    if next.mcp_servers.len() > MAX_MCP_SERVERS {
+        return Err("E26:MCP_SERVERS_MAX_3".into());
+    }
+    for server in &next.mcp_servers {
+        validate_mcp_server(server)?;
+    }
+    // v0.6 F44: STT URL은 localhost/127.0.0.1만 http:// 허용, 원격은 https:// 필수 (E21)
+    if next.voice.stt_provider != "active_openai" && !next.voice.stt_base_url.is_empty() {
+        validate_compat_base_url(&next.voice.stt_base_url)?;
+    }
+    // v0.6 F45: 커스텀 워크플로우 (E29)
+    validate_ax_workflows(&next.ax_workflows)?;
     let compat = next.config_for("openai_compat");
     if next.provider == "openai_compat" || !compat.base_url.trim().is_empty() {
         validate_compat_base_url(&compat.base_url)?;
@@ -1405,7 +2054,9 @@ pub fn save_settings(
     entitlement: State<'_, EntitlementState>,
     settings: AppSettings,
 ) -> Result<AppSettings, String> {
-    apply_settings(&app, &state, settings, entitlement.is_pro())
+    // N2: 오류 상세를 현재 UI 언어로 현지화
+    let result = apply_settings(&app, &state, settings, entitlement.is_pro());
+    crate::error_i18n::localize_result(&app, result)
 }
 
 /// 커서 설정을 보정해 상태·저장소에 반영하고 변경 이벤트를 보낸다. (커맨드·프리셋 공통)
@@ -1428,6 +2079,7 @@ pub fn apply_settings(
             &ai.bubble_shortcut,
             &ai.ghost_shortcut,
             &ai.quick_clipboard_shortcut,
+            &ai.voice.voice_shortcut,
         ])?;
     }
     let mut settings = settings.normalized();
@@ -1471,7 +2123,9 @@ pub fn save_pet_settings(
     entitlement: State<'_, EntitlementState>,
     pet: PetSettings,
 ) -> Result<PetSettings, String> {
-    store_pet(&app, &state, pet, entitlement.is_pro())
+    // N2: 오류 상세를 현재 UI 언어로 현지화
+    let result = store_pet(&app, &state, pet, entitlement.is_pro());
+    crate::error_i18n::localize_result(&app, result)
 }
 
 /// 펫 표시 여부만 변경한다. (트레이 메뉴에서 호출 — Free에서도 항상 허용)
@@ -1509,9 +2163,73 @@ pub fn get_ai_settings(state: State<'_, SettingsState>) -> AiSettingsView {
     state.ai_settings().to_view()
 }
 
+/// 전역 단축키 슬롯 4종 (AI 설정 소속 — 스포트라이트는 AppSettings 소속이라 제외)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ShortcutSlot {
+    Bubble,
+    Ghost,
+    QuickClipboard,
+    Voice,
+}
+
+pub(crate) const SHORTCUT_SLOTS: [ShortcutSlot; 4] = [
+    ShortcutSlot::Bubble,
+    ShortcutSlot::Ghost,
+    ShortcutSlot::QuickClipboard,
+    ShortcutSlot::Voice,
+];
+
+/// N5: 단축키 재등록 → 저장을 하나의 트랜잭션으로 처리한다.
+/// - 변경된 슬롯만 새 값으로 등록하고, 등록 실패 슬롯은 즉시 이전 값으로 되돌린다.
+/// - `persist`(디스크 저장)가 실패하면 이번에 변경 성공한 슬롯만 이전 정상 값으로 재등록(롤백)한 뒤 오류를 반환한다.
+/// 반환: 슬롯별 최종 적용 값 (SHORTCUT_SLOTS 순서)
+pub(crate) fn apply_shortcuts_then_persist<FReg, FPersist>(
+    previous: [&str; 4],
+    next: [&str; 4],
+    mut register: FReg,
+    persist: FPersist,
+) -> Result<[String; 4], String>
+where
+    FReg: FnMut(ShortcutSlot, &str) -> Result<(), String>,
+    FPersist: FnOnce(&[String; 4]) -> Result<(), String>,
+{
+    let mut finals: [String; 4] = previous.map(str::to_string);
+    let mut changed = [false; 4];
+    for (i, slot) in SHORTCUT_SLOTS.iter().enumerate() {
+        if next[i] == previous[i] {
+            continue;
+        }
+        if register(*slot, next[i]).is_ok() {
+            finals[i] = next[i].to_string();
+            changed[i] = true;
+        } else {
+            let _ = register(*slot, previous[i]);
+        }
+    }
+    if let Err(e) = persist(&finals) {
+        for (i, slot) in SHORTCUT_SLOTS.iter().enumerate() {
+            if changed[i] {
+                let _ = register(*slot, previous[i]);
+            }
+        }
+        return Err(e);
+    }
+    Ok(finals)
+}
+
+/// 비Pro는 전역 음성 단축키를 저장값과 무관하게 해제 상태로 투영한다. (V30)
+pub(crate) fn effective_voice_shortcut(ai: &AiSettings, is_pro: bool) -> String {
+    if is_pro {
+        ai.voice.voice_shortcut.clone()
+    } else {
+        String::new()
+    }
+}
+
 /// AI 설정 저장 후 모든 창에 ai-settings-changed(마스킹 뷰) 이벤트 전송
-/// 단축키 3종(bubble/ghost/quick_clipboard)이 바뀌었으면 전역 단축키를 재등록하고, 등록 실패 시 이전 단축키를 유지한다.
-/// 저장소(`settings.json`)에는 슬롯별 DPAPI로 암호화된 `api_key`만 기록한다.
+/// 단축키 4종(bubble/ghost/quick_clipboard/voice)이 바뀌었으면 전역 단축키를 재등록하고, 등록 실패 시 이전 단축키를 유지한다.
+/// 저장 실패 시에는 변경한 단축키를 이전 정상 값으로 자동 롤백한다. (N5)
+/// 저장소(`settings.json`)에는 DPAPI로 암호화된 키·시크릿만 기록한다.
 #[tauri::command]
 pub fn save_ai_settings(
     app: AppHandle,
@@ -1519,12 +2237,25 @@ pub fn save_ai_settings(
     entitlement: State<'_, EntitlementState>,
     ai: AiSettingsUpdateInput,
 ) -> Result<AiSettingsView, String> {
+    // N2: 오류 상세를 현재 UI 언어로 현지화
+    let result = save_ai_settings_impl(&app, &state, entitlement.is_pro(), ai);
+    crate::error_i18n::localize_result(&app, result)
+}
+
+fn save_ai_settings_impl(
+    app: &AppHandle,
+    state: &SettingsState,
+    is_pro: bool,
+    ai: AiSettingsUpdateInput,
+) -> Result<AiSettingsView, String> {
     let previous = state.ai_settings();
     // 예약 키는 normalized()가 기본값으로 바꾸기 전에 원본으로 검사해 E19로 거부한다
+    let voice_raw = ai.voice.as_ref().map(|v| v.voice_shortcut.clone()).unwrap_or_default();
     for s in [
         &ai.bubble_shortcut,
         &ai.ghost_shortcut,
         &ai.quick_clipboard_shortcut,
+        &voice_raw,
     ] {
         if !s.trim().is_empty() && is_reserved_global_shortcut(s) {
             return Err("E19:SHORTCUT_RESERVED".into());
@@ -1535,29 +2266,50 @@ pub fn save_ai_settings(
     }
     let mut ai = merge_ai_update(&previous, ai).normalized();
     validate_ai_settings(&previous, &ai, &state.spotlight_shortcut())?;
-    check_ai_pro_write(&previous, &ai, entitlement.is_pro())?;
+    check_ai_pro_write(&previous, &ai, is_pro)?;
 
-    if ai.bubble_shortcut != previous.bubble_shortcut
-        && crate::register_bubble_shortcut(&app, &ai.bubble_shortcut).is_err()
-    {
-        let _ = crate::register_bubble_shortcut(&app, &previous.bubble_shortcut);
-        ai.bubble_shortcut = previous.bubble_shortcut.clone();
+    let prev_voice = effective_voice_shortcut(&previous, is_pro);
+    let next_voice = effective_voice_shortcut(&ai, is_pro);
+    let previous_slots = [
+        previous.bubble_shortcut.as_str(),
+        previous.ghost_shortcut.as_str(),
+        previous.quick_clipboard_shortcut.as_str(),
+        prev_voice.as_str(),
+    ];
+    let next_slots = [
+        ai.bubble_shortcut.clone(),
+        ai.ghost_shortcut.clone(),
+        ai.quick_clipboard_shortcut.clone(),
+        next_voice.clone(),
+    ];
+    let mut to_persist = ai.clone();
+    let finals = apply_shortcuts_then_persist(
+        previous_slots,
+        [next_slots[0].as_str(), next_slots[1].as_str(), next_slots[2].as_str(), next_slots[3].as_str()],
+        |slot, value| match slot {
+            ShortcutSlot::Bubble => crate::register_bubble_shortcut(app, value),
+            ShortcutSlot::Ghost => crate::register_ghost_shortcut(app, value),
+            ShortcutSlot::QuickClipboard => crate::register_quick_clipboard_shortcut(app, value),
+            ShortcutSlot::Voice => crate::register_voice_shortcut(app, value),
+        },
+        |finals| {
+            to_persist.bubble_shortcut = finals[0].clone();
+            to_persist.ghost_shortcut = finals[1].clone();
+            to_persist.quick_clipboard_shortcut = finals[2].clone();
+            // 음성 단축키 등록 실패 시에만 이전 저장값으로 되돌린다 (비Pro 투영 해제는 저장값을 지우지 않음 — V30)
+            if is_pro && finals[3] != next_voice {
+                to_persist.voice.voice_shortcut = previous.voice.voice_shortcut.clone();
+            }
+            // 메모리 상태에는 복호화된 평문 키를 유지하고, 디스크 저장 시에만 DPAPI 암호화 적용
+            write_store(app, AI_STORE_KEY, &to_persist.to_stored()?)
+        },
+    )?;
+    ai.bubble_shortcut = finals[0].clone();
+    ai.ghost_shortcut = finals[1].clone();
+    ai.quick_clipboard_shortcut = finals[2].clone();
+    if is_pro && finals[3] != next_voice {
+        ai.voice.voice_shortcut = previous.voice.voice_shortcut.clone();
     }
-    if ai.ghost_shortcut != previous.ghost_shortcut
-        && crate::register_ghost_shortcut(&app, &ai.ghost_shortcut).is_err()
-    {
-        let _ = crate::register_ghost_shortcut(&app, &previous.ghost_shortcut);
-        ai.ghost_shortcut = previous.ghost_shortcut.clone();
-    }
-    if ai.quick_clipboard_shortcut != previous.quick_clipboard_shortcut
-        && crate::register_quick_clipboard_shortcut(&app, &ai.quick_clipboard_shortcut).is_err()
-    {
-        let _ = crate::register_quick_clipboard_shortcut(&app, &previous.quick_clipboard_shortcut);
-        ai.quick_clipboard_shortcut = previous.quick_clipboard_shortcut.clone();
-    }
-
-    // 메모리 상태에는 복호화된 평문 키를 유지하고, 디스크 저장 시에만 DPAPI 암호화 적용
-    write_store(&app, AI_STORE_KEY, &ai.to_stored()?)?;
     *state.ai.lock().unwrap_or_else(|e| e.into_inner()) = ai.clone();
 
     let view = ai.to_view();
@@ -1624,7 +2376,18 @@ pub fn save_todos(
     entitlement: State<'_, EntitlementState>,
     todos: Vec<TodoItem>,
 ) -> Result<Vec<TodoItem>, String> {
-    if !entitlement.is_pro() {
+    // N2: 오류 상세를 현재 UI 언어로 현지화
+    let result = save_todos_impl(&app, &state, entitlement.is_pro(), todos);
+    crate::error_i18n::localize_result(&app, result)
+}
+
+fn save_todos_impl(
+    app: &AppHandle,
+    state: &SettingsState,
+    is_pro: bool,
+    todos: Vec<TodoItem>,
+) -> Result<Vec<TodoItem>, String> {
+    if !is_pro {
         return Err("E10:PRO_REQUIRED".into());
     }
     let normalized = validate_and_normalize_todos(todos)?;
@@ -1634,9 +2397,9 @@ pub fn save_todos(
         *guard = normalized.clone();
         delta
     };
-    write_store(&app, TODOS_STORE_KEY, &normalized)?;
+    write_store(app, TODOS_STORE_KEY, &normalized)?;
     if newly_done > 0 {
-        update_usage_stats(&app, &state, |stats| {
+        update_usage_stats(app, state, |stats| {
             stats.completed_todos = stats.completed_todos.saturating_add(newly_done);
         });
     }
@@ -1699,9 +2462,19 @@ pub fn set_language(
     state: State<'_, SettingsState>,
     language: String,
 ) -> Result<LanguageInfo, String> {
+    let result = set_language_impl(&app, &state, language);
+    // N2: 오류 상세를 변경 후 UI 언어로 현지화
+    crate::error_i18n::localize_result(&app, result)
+}
+
+fn set_language_impl(
+    app: &AppHandle,
+    state: &SettingsState,
+    language: String,
+) -> Result<LanguageInfo, String> {
     let normalized = normalize_language(&language);
     *state.language.lock().unwrap_or_else(|e| e.into_inner()) = normalized.clone();
-    write_store(&app, LANGUAGE_STORE_KEY, &normalized)?;
+    write_store(app, LANGUAGE_STORE_KEY, &normalized)?;
     let info = state.language_info();
 
     if let Some(window) = app.get_webview_window("settings") {
@@ -1712,7 +2485,7 @@ pub fn set_language(
         };
         let _ = window.set_title(title);
     }
-    tray::refresh_menu(&app);
+    tray::refresh_menu(app);
     app.emit("language-changed", &info)
         .map_err(|e| e.to_string())?;
     Ok(info)
@@ -2598,5 +3371,277 @@ mod tests {
             validate_ai_settings(&AiSettings::default(), &hook, "Ctrl+Alt+F").unwrap_err(),
             "E22:INVALID_WEBHOOK_URL"
         );
+    }
+
+    #[test]
+    fn five_shortcuts_conflict_escape_and_win_blocked_v38() {
+        let five = ["Ctrl+Alt+F", "Ctrl+Alt+A", "Ctrl+Shift+G", "Ctrl+Alt+Q", "Ctrl+Alt+V"];
+        assert!(check_shortcut_conflicts(&five).is_ok());
+        // voice가 다른 4종과 겹치면 E19 (대소문자·순서 무시)
+        assert_eq!(
+            check_shortcut_conflicts(&["Ctrl+Alt+F", "Ctrl+Alt+A", "Ctrl+Shift+G", "Ctrl+Alt+Q", "alt+ctrl+q"]).unwrap_err(),
+            "E19:SHORTCUT_CONFLICT"
+        );
+        for reserved in ["Esc", "escape", "Win+V", "Super+Shift+V"] {
+            assert_eq!(
+                check_shortcut_conflicts(&["Ctrl+Alt+F", "", "", "", reserved]).unwrap_err(),
+                "E19:SHORTCUT_RESERVED"
+            );
+        }
+        // validate_ai_settings도 voice_shortcut을 5번째로 검사
+        let mut next = AiSettings::default();
+        next.voice.voice_shortcut = "Ctrl+Alt+A".into();
+        assert_eq!(
+            validate_ai_settings(&AiSettings::default(), &next, "Ctrl+Alt+F").unwrap_err(),
+            "E19:SHORTCUT_CONFLICT"
+        );
+        next.voice.voice_shortcut = "Ctrl+Alt+F".into();
+        assert_eq!(
+            validate_ai_settings(&AiSettings::default(), &next, "ctrl+alt+f").unwrap_err(),
+            "E19:SHORTCUT_CONFLICT"
+        );
+        // normalized()는 예약 음성 단축키를 해제("")로 보정
+        let mut v = AiSettings::default();
+        v.voice.voice_shortcut = "Win+H".into();
+        assert_eq!(v.normalized().voice.voice_shortcut, "");
+    }
+
+    #[test]
+    fn stt_url_and_voice_normalization_v38() {
+        let mut next = AiSettings::default();
+        next.voice.stt_provider = "custom_endpoint".into();
+        next.voice.stt_base_url = "http://stt.example.com/v1".into();
+        assert_eq!(
+            validate_ai_settings(&AiSettings::default(), &next, "Ctrl+Alt+F").unwrap_err(),
+            "E21:INVALID_ENDPOINT_URL"
+        );
+        next.voice.stt_provider = "local_whisper".into();
+        next.voice.stt_base_url = "http://127.0.0.1:8000/v1".into();
+        assert!(validate_ai_settings(&AiSettings::default(), &next, "Ctrl+Alt+F").is_ok());
+        // tts_rate 0.7..=1.5 클램프·잘못된 프로바이더/언어 기본값 보정
+        let mut v = AiSettings::default();
+        v.voice.tts_rate = 3.0;
+        v.voice.stt_provider = "bogus".into();
+        v.voice.stt_lang = "jp".into();
+        let n = v.normalized();
+        assert_eq!(n.voice.tts_rate, 1.5);
+        assert_eq!(n.voice.stt_provider, "active_openai");
+        assert_eq!(n.voice.stt_lang, "auto");
+        let mut low = AiSettings::default();
+        low.voice.tts_rate = f32::NAN;
+        assert_eq!(low.normalized().voice.tts_rate, 1.0);
+        // 커스텀 STT 키: 뷰·Debug에 평문 없음 (V26)
+        let mut k = AiSettings::default();
+        k.voice.stt_api_key = "stt-secret-key-123456".into();
+        let view = k.to_view();
+        assert!(view.voice.has_stt_api_key);
+        assert_eq!(view.voice.stt_api_key_masked, "stt••••3456");
+        assert!(!serde_json::to_string(&view).unwrap().contains("stt-secret-key-123456"));
+        assert!(!format!("{k:?}").contains("stt-secret-key-123456"));
+        let input = VoiceSettingsUpdateInput { stt_api_key_update: Some("new-secret-999999".into()), ..Default::default() };
+        assert!(!format!("{input:?}").contains("new-secret-999999"));
+    }
+
+    #[test]
+    fn merge_none_preserves_v06_fields_and_dpapi_secrets_v37() {
+        let mut prev = AiSettings::default();
+        prev.mcp_servers = vec![StoredMcpServerConfig {
+            id: "mcp_1".into(),
+            name: "fs".into(),
+            enabled: true,
+            command: "node".into(),
+            env: vec![StoredMcpEnvVar { key: "TOKEN".into(), is_secret: true, value: "tok-secret-12345".into() }],
+            ..Default::default()
+        }];
+        prev.voice.stt_api_key = "stt-key-abcdef".into();
+        prev.ax_workflows = vec![wf("w1", 2)];
+        // v0.6 필드를 생략(None)한 저장은 기존 값을 그대로 보존 (데이터 소실 방지)
+        let merged = merge_ai_update(&prev, AiSettingsUpdateInput::default()).normalized();
+        assert_eq!(merged.mcp_servers, prev.mcp_servers);
+        assert_eq!(merged.voice.stt_api_key, "stt-key-abcdef");
+        assert_eq!(merged.ax_workflows, prev.ax_workflows);
+        // 음성 입력에서 키 미입력 → 기존 키 유지, clear → 삭제
+        let keep = merge_ai_update(&prev, AiSettingsUpdateInput { voice: Some(VoiceSettingsUpdateInput::default()), ..Default::default() });
+        assert_eq!(keep.voice.stt_api_key, "stt-key-abcdef");
+        let clear = merge_ai_update(&prev, AiSettingsUpdateInput { voice: Some(VoiceSettingsUpdateInput { clear_stt_api_key: true, ..Default::default() }), ..Default::default() });
+        assert_eq!(clear.voice.stt_api_key, "");
+        // 디스크 저장본은 시크릿 환경변수·STT 키만 "dpapi:" 암호화
+        #[cfg(target_os = "windows")]
+        {
+            let stored = merged.to_stored().unwrap();
+            assert!(stored.mcp_servers[0].env[0].value.starts_with("dpapi:"));
+            assert!(stored.voice.stt_api_key.starts_with("dpapi:"));
+            let json = serde_json::to_string(&stored).unwrap();
+            assert!(!json.contains("tok-secret-12345") && !json.contains("stt-key-abcdef"));
+            let (plain, _) = dpapi::unprotect_or_legacy(&stored.mcp_servers[0].env[0].value).unwrap();
+            assert_eq!(plain, "tok-secret-12345");
+        }
+        // UI 뷰는 마스킹만 노출
+        let view = merged.to_view();
+        assert_eq!(view.mcp_servers[0].env[0].value_display, "tok••••2345");
+        assert!(!serde_json::to_string(&view).unwrap().contains("tok-secret-12345"));
+    }
+
+    fn mcp(id: &str) -> StoredMcpServerConfig {
+        StoredMcpServerConfig { id: id.into(), name: format!("srv {id}"), enabled: true, command: "node".into(), ..Default::default() }
+    }
+
+    #[test]
+    fn mcp_free_pro_limits_and_non_destructive_v30_v37() {
+        assert_eq!((mcp_server_limit(false), mcp_server_limit(true)), (1, 3));
+        assert_eq!((mcp_max_rounds(false), mcp_max_rounds(true)), (1, 3));
+        let empty = AiSettings::default();
+        let one = AiSettings { mcp_servers: vec![mcp("a")], ..Default::default() };
+        let two = AiSettings { mcp_servers: vec![mcp("a"), mcp("b")], ..Default::default() };
+        // Free: 1개는 허용, 2번째 추가는 E10
+        assert!(check_ai_pro_write(&empty, &one, false).is_ok());
+        assert_eq!(check_ai_pro_write(&one, &two, false).unwrap_err(), "E10:PRO_REQUIRED");
+        assert!(check_ai_pro_write(&one, &two, true).is_ok());
+        // Pro 시절 2개를 그대로 두거나 줄이는 비Pro 저장은 허용 (V30)
+        assert!(check_ai_pro_write(&two, &two, false).is_ok());
+        assert!(check_ai_pro_write(&two, &one, false).is_ok());
+        // 4개 초과·빈 이름/명령·인자 17개는 E26
+        let four = AiSettings { mcp_servers: vec![mcp("a"), mcp("b"), mcp("c"), mcp("d")], ..Default::default() };
+        assert_eq!(validate_ai_settings(&empty, &four, "Ctrl+Alt+F").unwrap_err(), "E26:MCP_SERVERS_MAX_3");
+        let mut bad = mcp("x");
+        bad.name = String::new();
+        assert!(validate_mcp_server(&bad).unwrap_err().starts_with("E26:"));
+        let mut many = mcp("y");
+        many.args = vec!["a".into(); MAX_MCP_ARGS + 1];
+        assert!(validate_mcp_server(&many).is_err());
+        let mut long_cmd = mcp("z");
+        long_cmd.command = "c".repeat(MAX_MCP_COMMAND_CHARS + 1);
+        assert!(validate_mcp_server(&long_cmd).is_err());
+        // ID 누락·중복은 normalized()가 보정
+        let dup = AiSettings { mcp_servers: vec![mcp(""), mcp("mcp_1"), mcp("mcp_1")], ..Default::default() }.normalized();
+        let ids: Vec<_> = dup.mcp_servers.iter().map(|s| s.id.clone()).collect();
+        assert_eq!(ids.len(), 3);
+        assert!(ids[0] != ids[1] && ids[1] != ids[2] && ids[0] != ids[2]);
+        // 음성 단축키·응답 자동 읽기는 Pro 전용
+        let mut vs = AiSettings::default();
+        vs.voice.voice_shortcut = "Ctrl+Alt+V".into();
+        assert_eq!(check_ai_pro_write(&empty, &vs, false).unwrap_err(), "E10:PRO_REQUIRED");
+        assert!(check_ai_pro_write(&vs, &vs, false).is_ok());
+        assert_eq!(effective_voice_shortcut(&vs, false), "");
+        assert_eq!(effective_voice_shortcut(&vs, true), "Ctrl+Alt+V");
+        let mut auto = AiSettings::default();
+        auto.voice.tts_auto_read = true;
+        assert_eq!(check_ai_pro_write(&empty, &auto, false).unwrap_err(), "E10:PRO_REQUIRED");
+    }
+
+    fn wf(id: &str, steps: usize) -> AxWorkflow {
+        AxWorkflow {
+            id: id.into(),
+            name: "요약 후 저장".into(),
+            description: "설명".into(),
+            steps: (0..steps)
+                .map(|i| {
+                    if i == 0 {
+                        AxWorkflowStep { kind: "ai_prompt".into(), label: "요약".into(), prompt_template: Some("요약: {{input}}".into()), note_profile: None }
+                    } else {
+                        AxWorkflowStep { kind: "save_note".into(), label: "저장".into(), ..Default::default() }
+                    }
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn ax_workflow_validation_and_pro_gating_v39() {
+        assert!(validate_ax_workflows(&[wf("a", 2), wf("b", 3)]).is_ok());
+        assert_eq!(validate_ax_workflows(&[wf("a", 1)]).unwrap_err(), "E29:INVALID_WORKFLOW");
+        assert_eq!(validate_ax_workflows(&[wf("a", 4)]).unwrap_err(), "E29:INVALID_WORKFLOW");
+        assert_eq!(
+            validate_ax_workflows(&[wf("a", 2), wf("b", 2), wf("c", 2), wf("d", 2), wf("e", 2)]).unwrap_err(),
+            "E29:WORKFLOWS_MAX_4"
+        );
+        let mut bad_kind = wf("a", 2);
+        bad_kind.steps[1].kind = "run_shell".into();
+        assert_eq!(validate_ax_workflows(&[bad_kind]).unwrap_err(), "E29:INVALID_WORKFLOW");
+        let mut long_prompt = wf("a", 2);
+        long_prompt.steps[0].prompt_template = Some("가".repeat(1_501));
+        assert!(validate_ax_workflows(&[long_prompt]).is_err());
+        let mut ok_prompt = wf("a", 2);
+        ok_prompt.steps[0].prompt_template = Some("가".repeat(1_500));
+        assert!(validate_ax_workflows(&[ok_prompt]).is_ok());
+        let mut empty_prompt = wf("a", 2);
+        empty_prompt.steps[0].prompt_template = None;
+        assert!(validate_ax_workflows(&[empty_prompt]).is_err());
+        let mut no_name = wf("a", 2);
+        no_name.name = "  ".into();
+        assert!(validate_ax_workflows(&[no_name]).is_err());
+        assert!(validate_ax_workflows(&[wf("same", 2), wf("same", 3)]).is_err());
+        // validate_ai_settings 경유 E29
+        let next = AiSettings { ax_workflows: vec![wf("a", 1)], ..Default::default() };
+        assert_eq!(validate_ai_settings(&AiSettings::default(), &next, "Ctrl+Alt+F").unwrap_err(), "E29:INVALID_WORKFLOW");
+        // 비Pro: 커스텀 추가는 E10, 기존 값 유지·전체 삭제는 허용 (V30)
+        let prev = AiSettings::default();
+        let with = AiSettings { ax_workflows: vec![wf("a", 2)], ..Default::default() };
+        assert_eq!(check_ai_pro_write(&prev, &with, false).unwrap_err(), "E10:PRO_REQUIRED");
+        assert!(check_ai_pro_write(&with, &with, false).is_ok());
+        assert!(check_ai_pro_write(&with, &prev, false).is_ok());
+        assert!(check_ai_pro_write(&prev, &with, true).is_ok());
+    }
+
+    #[test]
+    fn shortcut_rollback_when_persist_fails_n5() {
+        use std::cell::RefCell;
+        let calls: RefCell<Vec<(ShortcutSlot, String)>> = RefCell::new(Vec::new());
+        let prev = ["Ctrl+Alt+A", "Ctrl+Shift+G", "Ctrl+Alt+Q", ""];
+        let next = ["Ctrl+Alt+B", "Ctrl+Shift+G", "Ctrl+Alt+W", "Ctrl+Alt+V"];
+        // 저장 실패 → 변경 성공한 슬롯(bubble·quick·voice)만 이전 값으로 재등록 후 오류 반환
+        let err = apply_shortcuts_then_persist(
+            prev,
+            next,
+            |slot, v| {
+                calls.borrow_mut().push((slot, v.to_string()));
+                Ok(())
+            },
+            |_| Err("disk full".to_string()),
+        )
+        .unwrap_err();
+        assert_eq!(err, "disk full");
+        assert_eq!(
+            *calls.borrow(),
+            vec![
+                (ShortcutSlot::Bubble, "Ctrl+Alt+B".to_string()),
+                (ShortcutSlot::QuickClipboard, "Ctrl+Alt+W".to_string()),
+                (ShortcutSlot::Voice, "Ctrl+Alt+V".to_string()),
+                (ShortcutSlot::Bubble, "Ctrl+Alt+A".to_string()),
+                (ShortcutSlot::QuickClipboard, "Ctrl+Alt+Q".to_string()),
+                (ShortcutSlot::Voice, String::new()),
+            ]
+        );
+        // 등록 실패 슬롯은 즉시 이전 값으로 복구되고, 저장 성공 시 최종 값이 반환된다
+        calls.borrow_mut().clear();
+        let persisted: RefCell<Option<[String; 4]>> = RefCell::new(None);
+        let finals = apply_shortcuts_then_persist(
+            prev,
+            next,
+            |slot, v| {
+                calls.borrow_mut().push((slot, v.to_string()));
+                if slot == ShortcutSlot::QuickClipboard && v == "Ctrl+Alt+W" {
+                    Err("in use".into())
+                } else {
+                    Ok(())
+                }
+            },
+            |f| {
+                *persisted.borrow_mut() = Some(f.clone());
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(finals, ["Ctrl+Alt+B", "Ctrl+Shift+G", "Ctrl+Alt+Q", "Ctrl+Alt+V"].map(String::from));
+        assert_eq!(persisted.borrow().clone().unwrap(), finals);
+        assert!(calls.borrow().contains(&(ShortcutSlot::QuickClipboard, "Ctrl+Alt+Q".to_string())));
+        // 변경 없음 → 등록 호출 없음
+        calls.borrow_mut().clear();
+        apply_shortcuts_then_persist(prev, prev, |s, v| {
+            calls.borrow_mut().push((s, v.to_string()));
+            Ok(())
+        }, |_| Ok(()))
+        .unwrap();
+        assert!(calls.borrow().is_empty());
     }
 }

@@ -1,4 +1,5 @@
 import { t } from "./i18n";
+import { createSvgElement } from "./safe-dom";
 
 export type BannerTone = "info" | "success" | "warning" | "danger";
 export type SaveState = "idle" | "saving" | "saved";
@@ -20,30 +21,81 @@ export interface BannerAction {
   onClick: () => void;
 }
 
-const SVG_NS = "http://www.w3.org/2000/svg";
 const TOAST_DURATION_MS = 3000;
 const SAVED_RESET_MS = 1500;
 
-const ICON_DEFS: Record<SvgIconName, { viewBox: string; paths: string }> = {
-  check: { viewBox: "0 0 16 16", paths: '<path d="M3 8.5l3.2 3L13 4.5"/>' },
-  info: { viewBox: "0 0 16 16", paths: '<circle cx="8" cy="8" r="6.5"/><path d="M8 7.2v4M8 4.8v.1"/>' },
-  warning: { viewBox: "0 0 16 16", paths: '<path d="M8 1.8l6.6 11.7H1.4z"/><path d="M8 6.2v3.4M8 11.6v.1"/>' },
-  danger: { viewBox: "0 0 16 16", paths: '<circle cx="8" cy="8" r="6.5"/><path d="M8 4.6v4.2M8 11.2v.1"/>' },
-  close: { viewBox: "0 0 16 16", paths: '<path d="M4 4l8 8M12 4l-8 8"/>' },
+interface SvgShapeSpec {
+  tag: "path" | "circle" | "rect";
+  attrs: Record<string, string>;
+}
+
+const ICON_DEFS: Record<SvgIconName, { viewBox: string; shapes: SvgShapeSpec[] }> = {
+  check: {
+    viewBox: "0 0 16 16",
+    shapes: [{ tag: "path", attrs: { d: "M3 8.5l3.2 3L13 4.5" } }],
+  },
+  info: {
+    viewBox: "0 0 16 16",
+    shapes: [
+      { tag: "circle", attrs: { cx: "8", cy: "8", r: "6.5" } },
+      { tag: "path", attrs: { d: "M8 7.2v4M8 4.8v.1" } },
+    ],
+  },
+  warning: {
+    viewBox: "0 0 16 16",
+    shapes: [
+      { tag: "path", attrs: { d: "M8 1.8l6.6 11.7H1.4z" } },
+      { tag: "path", attrs: { d: "M8 6.2v3.4M8 11.6v.1" } },
+    ],
+  },
+  danger: {
+    viewBox: "0 0 16 16",
+    shapes: [
+      { tag: "circle", attrs: { cx: "8", cy: "8", r: "6.5" } },
+      { tag: "path", attrs: { d: "M8 4.6v4.2M8 11.2v.1" } },
+    ],
+  },
+  close: {
+    viewBox: "0 0 16 16",
+    shapes: [{ tag: "path", attrs: { d: "M4 4l8 8M12 4l-8 8" } }],
+  },
   sync: {
     viewBox: "0 0 16 16",
-    paths: '<path d="M13.5 8A5.5 5.5 0 0 1 3.6 11.3M2.5 8a5.5 5.5 0 0 1 9.9-3.3"/><path d="M12.6 1.8v3h-3M3.4 14.2v-3h3"/>',
+    shapes: [
+      { tag: "path", attrs: { d: "M13.5 8A5.5 5.5 0 0 1 3.6 11.3M2.5 8a5.5 5.5 0 0 1 9.9-3.3" } },
+      { tag: "path", attrs: { d: "M12.6 1.8v3h-3M3.4 14.2v-3h3" } },
+    ],
   },
   image: {
     viewBox: "0 0 24 24",
-    paths: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="1.8"/><path d="M21 16l-5-5-9 9"/>',
+    shapes: [
+      { tag: "rect", attrs: { x: "3", y: "4", width: "18", height: "16", rx: "2" } },
+      { tag: "circle", attrs: { cx: "9", cy: "10", r: "1.8" } },
+      { tag: "path", attrs: { d: "M21 16l-5-5-9 9" } },
+    ],
   },
   scissors: {
     viewBox: "0 0 24 24",
-    paths: '<circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M8.1 8.1L20 20M8.1 15.9L20 4"/>',
+    shapes: [
+      { tag: "circle", attrs: { cx: "6", cy: "6", r: "3" } },
+      { tag: "circle", attrs: { cx: "6", cy: "18", r: "3" } },
+      { tag: "path", attrs: { d: "M8.1 8.1L20 20M8.1 15.9L20 4" } },
+    ],
   },
-  undo: { viewBox: "0 0 16 16", paths: '<path d="M5 3L2 6l3 3"/><path d="M2 6h7.5a4 4 0 0 1 0 8H7"/>' },
-  redo: { viewBox: "0 0 16 16", paths: '<path d="M11 3l3 3-3 3"/><path d="M14 6H6.5a4 4 0 0 0 0 8H9"/>' },
+  undo: {
+    viewBox: "0 0 16 16",
+    shapes: [
+      { tag: "path", attrs: { d: "M5 3L2 6l3 3" } },
+      { tag: "path", attrs: { d: "M2 6h7.5a4 4 0 0 1 0 8H7" } },
+    ],
+  },
+  redo: {
+    viewBox: "0 0 16 16",
+    shapes: [
+      { tag: "path", attrs: { d: "M11 3l3 3-3 3" } },
+      { tag: "path", attrs: { d: "M14 6H6.5a4 4 0 0 0 0 8H9" } },
+    ],
+  },
 };
 
 const TONE_ICON: Record<BannerTone, SvgIconName> = {
@@ -60,11 +112,14 @@ let lastsavestate: SaveState = "idle";
 /** 공용 선형 SVG 아이콘 요소를 생성한다. */
 export function svgicon(name: SvgIconName): SVGSVGElement {
   const def = ICON_DEFS[name];
-  const svg = document.createElementNS(SVG_NS, "svg");
-  svg.setAttribute("class", "icon");
-  svg.setAttribute("viewBox", def.viewBox);
-  svg.setAttribute("aria-hidden", "true");
-  svg.innerHTML = def.paths;
+  const svg = createSvgElement("svg", {
+    class: "icon",
+    viewBox: def.viewBox,
+    "aria-hidden": "true",
+  });
+  for (const shape of def.shapes) {
+    svg.append(createSvgElement(shape.tag, shape.attrs));
+  }
   return svg;
 }
 

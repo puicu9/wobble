@@ -1,7 +1,7 @@
 import { emit, listen } from "@tauri-apps/api/event";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { open } from "@tauri-apps/plugin-dialog";
+import { open, save } from "@tauri-apps/plugin-dialog";
 import { setresolvedlang, t, type I18nKey } from "../shared/i18n";
 import {
   appendnotetofile,
@@ -11,6 +11,8 @@ import {
   capturescreen,
   compresspngtojpeg,
   deletechatsession,
+  exportallchatsessions,
+  exportchatsession,
   extractactionitems,
   getaisettings,
   getentitlement,
@@ -29,10 +31,14 @@ import {
   pausepomodoro,
   readattachmentfile,
   resetpomodoro,
+  respondmcptoolapproval,
+  restartmcpserver,
+  respondmcptoolsecretdecision,
   saveaisettings,
   savechatsession,
   savetodos,
   takependingquickclipboardax,
+  takependingquickvoiceinput,
   sendnotetowebhook,
   setclipboardtext,
   getclipboardtext,
@@ -51,6 +57,9 @@ import {
   type AiStreamChunkPayload,
   type AiStreamDonePayload,
   type AiStreamErrorPayload,
+  type AiToolApprovalRequiredPayload,
+  type AiToolResultPayload,
+  type AxWorkflow,
   type CaptureResult,
   type ChatAttachment,
   type ChatMessageRecord,
@@ -66,13 +75,17 @@ import {
   type PomodoroSnapshot,
   type ProviderConfigUpdateInput,
   type QuickClipboardAxPayload,
+  type QuickVoiceInputPayload,
   type RecentNoteItem,
   type SourceCitation,
   type TodoItem,
+  type ToolExecutionRecord,
 } from "../shared/settings";
 import { rendersafemarkdown } from "./markdown";
 import { isremotecloudprovider, masksecrets, scanforsecrets } from "./secret-guard";
 import { buildslashcommands, filterslashcommands, type SlashCommandItem } from "./slash-palette";
+import { speakLocalTts, stopLocalTts, VoiceRecorderController } from "./voice-recorder";
+import { executeAxWorkflow } from "./workflow-runner";
 
 interface PomodoroCompletePayload {
   completed_phase: "focus" | "break";
@@ -93,6 +106,8 @@ interface ChatMessageItem {
   streaming?: boolean;
   sources?: SourceCitation[];
   attachmentNames?: string[];
+  toolCalls?: ToolExecutionRecord[];
+  workflowName?: string | null;
 }
 
 interface SubmissionSnapshot {
@@ -151,6 +166,15 @@ const sessionpopoverel = document.getElementById("session-menu-popover") as HTML
 const sessionsearchinput = document.getElementById("session-search-input") as HTMLInputElement;
 const sessionlistel = document.getElementById("session-list") as HTMLElement;
 const sessionfooterel = document.getElementById("session-popover-footer") as HTMLElement;
+
+const sessionexportbtn = document.getElementById("btn-session-export") as HTMLButtonElement;
+const exportpopoverel = document.getElementById("export-menu-popover") as HTMLElement;
+const exportmdbtn = document.getElementById("btn-export-md") as HTMLButtonElement;
+const exportmdlabel = document.getElementById("export-md-label") as HTMLElement;
+const exportjsonbtn = document.getElementById("btn-export-json") as HTMLButtonElement;
+const exportjsonlabel = document.getElementById("export-json-label") as HTMLElement;
+const exportallbtn = document.getElementById("btn-export-all") as HTMLButtonElement;
+const exportalllabel = document.getElementById("export-all-label") as HTMLElement;
 
 const newchatbtn = document.getElementById("btn-new-chat") as HTMLButtonElement;
 const quicknotepanelbtn = document.getElementById("quick-note-panel") as HTMLButtonElement;
@@ -224,6 +248,29 @@ const proclosebtn = document.getElementById("btn-pro-close") as HTMLButtonElemen
 
 const placeholderel = document.getElementById("bubble-placeholder") as HTMLElement;
 const chatthreadel = document.getElementById("chat-thread") as HTMLElement;
+
+const wfprogressbar = document.getElementById("wf-progress-bar") as HTMLElement;
+const wfprogresstitle = document.getElementById("wf-progress-title") as HTMLElement;
+const wfprogresscounter = document.getElementById("wf-progress-counter") as HTMLElement;
+const wfstopbtn = document.getElementById("btn-wf-stop") as HTMLButtonElement;
+const wfstepperel = document.getElementById("wf-stepper") as HTMLOListElement;
+const wfbarfillel = document.getElementById("wf-bar-fill") as HTMLElement;
+
+const officewarnbanner = document.getElementById("office-warn-banner") as HTMLElement;
+const officewarntitle = document.getElementById("office-warn-title") as HTMLElement;
+const officewarndesc = document.getElementById("office-warn-desc") as HTMLElement;
+const btne25capture = document.getElementById("btn-e25-capture") as HTMLButtonElement;
+const btne25close = document.getElementById("btn-e25-close") as HTMLButtonElement;
+
+const mcpapprovalcard = document.getElementById("mcp-approval-card") as HTMLElement;
+const mcphilheading = document.getElementById("mcp-hil-heading") as HTMLElement;
+const mcphilround = document.getElementById("mcp-hil-round") as HTMLElement;
+const mcphilserver = document.getElementById("mcp-hil-server") as HTMLElement;
+const mcphiltool = document.getElementById("mcp-hil-tool") as HTMLElement;
+const mcphilargs = document.getElementById("mcp-hil-args") as HTMLElement;
+const mcpapprovebtn = document.getElementById("btn-mcp-approve") as HTMLButtonElement;
+const mcprejectbtn = document.getElementById("btn-mcp-reject") as HTMLButtonElement;
+const mcphileschint = document.getElementById("mcp-hil-esc-hint") as HTMLElement;
 const loadingel = document.getElementById("bubble-loading") as HTMLElement;
 const thinkinglabelel = document.getElementById("label-thinking") as HTMLElement;
 const errorel = document.getElementById("bubble-error") as HTMLElement;
@@ -232,6 +279,7 @@ const errordiagcodeel = document.getElementById("bubble-error-diag-code") as HTM
 const errordescel = document.getElementById("bubble-error-desc") as HTMLElement;
 const errorretrybtn = document.getElementById("btn-error-retry") as HTMLButtonElement;
 const errorsettingsbtn = document.getElementById("btn-error-settings") as HTMLButtonElement;
+const errormcprestartbtn = document.getElementById("btn-error-mcp-restart") as HTMLButtonElement;
 const toastel = document.getElementById("bubble-toast") as HTMLElement;
 
 const secretguardbar = document.getElementById("secret-guard-bar") as HTMLElement;
@@ -249,6 +297,16 @@ const formel = document.getElementById("bubble-form") as HTMLFormElement;
 const attachbtn = document.getElementById("btn-attach-screen") as HTMLButtonElement;
 const attachfilebtn = document.getElementById("btn-attach-file") as HTMLButtonElement;
 const attachknowledgebtn = document.getElementById("btn-attach-knowledge") as HTMLButtonElement;
+const attachmcpbtn = document.getElementById("btn-attach-mcp") as HTMLButtonElement;
+const mcpactivecountel = document.getElementById("mcp-active-count") as HTMLElement;
+const voicerecordbtn = document.getElementById("btn-voice-record") as HTMLButtonElement;
+const voicerecordbar = document.getElementById("voice-record-bar") as HTMLElement;
+const voicereclabel = document.getElementById("voice-rec-label") as HTMLElement;
+const voicerectimer = document.getElementById("voice-rec-timer") as HTMLElement;
+const voicewaveel = document.getElementById("voice-wave") as HTMLElement;
+const voicerecprovidertag = document.getElementById("voice-rec-provider-tag") as HTMLElement;
+const voicestopbtn = document.getElementById("btn-voice-stop") as HTMLButtonElement;
+const voicecancelbtn = document.getElementById("btn-voice-cancel") as HTMLButtonElement;
 const promptinput = document.getElementById("bubble-prompt-input") as HTMLTextAreaElement;
 const sendbtn = document.getElementById("btn-send") as HTMLButtonElement;
 const stopbtn = document.getElementById("btn-stop") as HTMLButtonElement;
@@ -262,10 +320,23 @@ let ispinned = false;
 let ispaused = false;
 let attachscreen = false;
 let attachknowledge = false;
+let attachmcp = false;
 let busy = false;
 let isstreaming = false;
 let activerequestid: string | null = null;
 let hasfirstchunk = false;
+let pendingMcpApproval: AiToolApprovalRequiredPayload | null = null;
+let pendingMcpSecret: AiToolResultPayload | null = null;
+/** F43: 승인 카드의 call_id → server_id (툴 오류 E26 배너의 [🔄 재시작] 대상 식별용) */
+const mcpCallServerIds = new Map<string, string>();
+/** F43: E26 배너 [🔄 재시작] 대상 서버 id */
+let mcpRestartServerId: string | null = null;
+/** F43: 스트림 중 툴 오류 E26 배너를 띄운 요청 id (완료 이벤트가 배너를 지우지 않도록) */
+let mcpErrorRequestId: string | null = null;
+let activeTtsMsgId: string | null = null;
+let isWorkflowRunning = false;
+let workflowAbortFlag = false;
+let pendingRemoteGuardResolve: ((result: string | null) => void) | null = null;
 let ispro = false;
 let cantrial = true;
 let selectedrole: AiRole = "general";
@@ -627,6 +698,8 @@ function loadsessionintoui(sess: ChatSession): void {
     aborted: Boolean(m.aborted),
     sources: m.sources ?? [],
     attachmentNames: m.attachment_names ?? [],
+    toolCalls: m.tool_calls ?? [],
+    workflowName: m.workflow_name ?? null,
   }));
   rendersessionswitcherpill();
   renderchatthread();
@@ -672,6 +745,8 @@ async function persistactivesession(): Promise<void> {
       aborted: Boolean(m.aborted),
       sources: m.sources ?? [],
       attachment_names: m.attachmentNames ?? [],
+      tool_calls: m.toolCalls && m.toolCalls.length > 0 ? m.toolCalls : undefined,
+      workflow_name: m.workflowName ?? undefined,
     })),
   };
 
@@ -696,6 +771,8 @@ function closeallpopovers(): void {
   sessionswitcherbtn.setAttribute("aria-expanded", "false");
   modelpopoverel.hidden = true;
   modelswitcherbtn.setAttribute("aria-expanded", "false");
+  exportpopoverel.hidden = true;
+  sessionexportbtn.setAttribute("aria-expanded", "false");
 }
 
 /** 첨부 칩 바 렌더링 */
@@ -711,8 +788,18 @@ function renderattachmentchips(): void {
     const chip = document.createElement("span");
     chip.className = "attach-chip";
     chip.dataset.kind = att.kind;
+    if (att.kind === "office" && att.doc_type) {
+      chip.dataset.docType = att.doc_type;
+    }
 
-    const icon = att.kind === "clipboard" ? "📋" : att.kind === "image" ? "🖼" : "📄";
+    const icon =
+      att.kind === "clipboard"
+        ? "📋"
+        : att.kind === "image"
+          ? "🖼"
+          : att.kind === "office" && att.doc_type === "xlsx"
+            ? "📊"
+            : "📄";
     const iconSpan = document.createElement("span");
     iconSpan.setAttribute("aria-hidden", "true");
     iconSpan.textContent = icon;
@@ -723,10 +810,24 @@ function renderattachmentchips(): void {
 
     const metaSpan = document.createElement("span");
     metaSpan.className = "attach-chip-meta mono";
-    metaSpan.textContent =
-      att.kind === "clipboard"
-        ? `(${att.text_content?.length ?? att.size_bytes})`
-        : `(${formatbytes(att.size_bytes)})`;
+    if (att.kind === "clipboard") {
+      metaSpan.textContent = `(${att.text_content?.length ?? att.size_bytes})`;
+    } else if (att.kind === "office") {
+      const parts: string[] = [];
+      if (att.page_or_sheet_count && att.doc_type === "pdf") {
+        parts.push(t("attach_office_pages", { count: att.page_or_sheet_count }));
+      } else if (att.page_or_sheet_count && att.doc_type === "xlsx") {
+        parts.push(t("attach_office_sheets", { count: att.page_or_sheet_count }));
+      } else {
+        parts.push(formatbytes(att.size_bytes));
+      }
+      if ((att.text_content?.length ?? 0) >= 12000) {
+        parts.push(t("attach_office_excerpt"));
+      }
+      metaSpan.textContent = `· ${parts.join(" · ")}`;
+    } else {
+      metaSpan.textContent = `(${formatbytes(att.size_bytes)})`;
+    }
 
     const rmBtn = document.createElement("button");
     rmBtn.type = "button";
@@ -988,6 +1089,7 @@ async function committodos(next: TodoItem[]): Promise<void> {
 /** 대화 스레드 렌더링 */
 function renderchatthread(): void {
   newchatbtn.disabled = messages.length === 0 || busy;
+  sessionexportbtn.disabled = messages.length === 0 || busy;
   if (messages.length === 0) {
     chatthreadel.replaceChildren();
     chatthreadel.hidden = true;
@@ -1057,6 +1159,51 @@ function renderchatthread(): void {
         head.append(donebadge);
       }
 
+      // F43 접이식 MCP 툴 결과 배지
+      if (msg.toolCalls && msg.toolCalls.length > 0) {
+        for (const tc of msg.toolCalls) {
+          const det = document.createElement("details");
+          det.className = "mcp-result-badge";
+          det.dataset.status = tc.status;
+
+          const sum = document.createElement("summary");
+          const icon = tc.status === "approved" ? "✓" : tc.status === "rejected" ? "✕" : "!";
+          const titleSpan = document.createElement("span");
+          titleSpan.textContent = `${icon} ${tc.server_name} · ${tc.tool_name}`;
+          const statusSpan = document.createElement("span");
+          statusSpan.className = "mcp-result-status";
+          statusSpan.textContent =
+            tc.status === "approved"
+              ? t("mcp_result_approved")
+              : tc.status === "rejected"
+                ? t("mcp_result_rejected")
+                : t("mcp_result_error");
+          sum.append(titleSpan, statusSpan);
+          det.append(sum);
+
+          const body = document.createElement("div");
+          body.className = "mcp-result-body";
+          if (tc.arguments_preview) {
+            const argLbl = document.createElement("span");
+            argLbl.textContent = t("mcp_result_args_label");
+            const argPre = document.createElement("pre");
+            argPre.className = "mcp-result-pre mono";
+            argPre.textContent = tc.arguments_preview;
+            body.append(argLbl, argPre);
+          }
+          if (tc.output_preview) {
+            const outLbl = document.createElement("span");
+            outLbl.textContent = t("mcp_result_output_label");
+            const outPre = document.createElement("pre");
+            outPre.className = "mcp-result-pre mono";
+            outPre.textContent = tc.output_preview;
+            body.append(outLbl, outPre);
+          }
+          det.append(body);
+          card.append(det);
+        }
+      }
+
       const mdbody = document.createElement("div");
       rendersafemarkdown(mdbody, msg.content);
       if (msg.streaming) {
@@ -1068,7 +1215,7 @@ function renderchatthread(): void {
 
       card.append(head, mdbody);
 
-      // 참고 출처 배지 (F39)
+      // 참고 출처 배지 (F39, F42 page_or_sheet)
       if (!msg.streaming && msg.sources && msg.sources.length > 0) {
         const srcRow = document.createElement("div");
         srcRow.className = "msg-sources-row";
@@ -1077,7 +1224,13 @@ function renderchatthread(): void {
           btn.type = "button";
           btn.className = "source-badge";
           const icon = src.kind === "note" ? "📝" : "📎";
-          btn.textContent = `${icon} ${t("source_ref_prefix")} ${src.label}`;
+          btn.append(document.createTextNode(`${icon} ${t("source_ref_prefix")} ${src.label}`));
+          if (src.page_or_sheet) {
+            const loc = document.createElement("span");
+            loc.className = "source-loc mono";
+            loc.textContent = src.page_or_sheet;
+            btn.append(loc);
+          }
           if (src.file_path) {
             btn.title = t("source_open_title", { path: src.file_path });
             btn.addEventListener("click", () => {
@@ -1158,6 +1311,47 @@ function renderchatthread(): void {
             todobtn.disabled = false;
           }
         });
+
+        if (currentaisettings?.voice?.tts_enabled !== false) {
+          const ttsBtn = document.createElement("button");
+          ttsBtn.type = "button";
+          ttsBtn.className = "msg-tts-btn";
+          const playingThis = activeTtsMsgId === msg.id;
+          ttsBtn.setAttribute("aria-pressed", String(playingThis));
+          ttsBtn.textContent = playingThis ? t("tts_stop_btn") : t("tts_read_btn");
+          ttsBtn.title = t("tts_local_badge");
+          ttsBtn.addEventListener("click", () => {
+            if (activeTtsMsgId === msg.id) {
+              stopLocalTts();
+              activeTtsMsgId = null;
+              renderchatthread();
+              return;
+            }
+            activeTtsMsgId = msg.id;
+            renderchatthread();
+            const ok = speakLocalTts(msg.content, {
+              voiceName: currentaisettings?.voice?.tts_voice || undefined,
+              rate: currentaisettings?.voice?.tts_rate ?? 1.0,
+              onEnd: () => {
+                if (activeTtsMsgId === msg.id) {
+                  activeTtsMsgId = null;
+                  renderchatthread();
+                }
+              },
+              onError: () => {
+                if (activeTtsMsgId === msg.id) {
+                  activeTtsMsgId = null;
+                  renderchatthread();
+                }
+              },
+            });
+            if (!ok) {
+              activeTtsMsgId = null;
+              renderchatthread();
+            }
+          });
+          actions.append(ttsBtn);
+        }
 
         actions.append(copybtn, notebtn, todobtn);
         card.append(actions);
@@ -1247,13 +1441,34 @@ function applybubblei18n(): void {
   attachbtn.title = t("bubble_attach_screen");
   attachfilebtn.title = t("attach_file_title");
   attachknowledgebtn.title = t("attach_knowledge_title");
+  updateMcpToggleUi();
+  voicerecordbtn.title = t("bubble_btn_voice_title");
+  voicestopbtn.textContent = t("voice_stop_btn");
+  voicecancelbtn.textContent = t("voice_cancel_btn");
+
+  sessionexportbtn.textContent = t("bubble_btn_export");
+  exportmdlabel.textContent = t("export_md_label");
+  exportjsonlabel.textContent = t("export_json_label");
+  exportalllabel.textContent = t("export_all_label");
+  wfstopbtn.textContent = t("wf_stop_btn");
+
+  officewarntitle.textContent = t("office_warn_title");
+  officewarndesc.textContent = t("ai_err_e25");
+  btne25capture.textContent = t("office_warn_capture_btn");
+  btne25close.textContent = t("office_warn_close");
+
+  mcphilheading.textContent = t("mcp_hil_heading");
+  mcpapprovebtn.textContent = t("mcp_hil_approve");
+  mcprejectbtn.textContent = t("mcp_hil_reject");
+  mcphileschint.textContent = t("mcp_hil_esc_hint");
+
   promptinput.placeholder = t("bubble_input_placeholder");
   promptinput.setAttribute("aria-label", t("bubble_input_aria"));
   sendbtn.textContent = t("bubble_btn_send");
   stopbtn.textContent = t("btn_stop_stream");
 
   dropoverlaytitle.textContent = t("drop_overlay_title");
-  dropoverlaydesc.textContent = t("drop_overlay_desc");
+  dropoverlaydesc.textContent = t("bubble_drop_desc_v06");
 
   notesidepane.setAttribute("aria-label", t("note_pane_aria"));
   notepanetitleel.textContent = t("note_pane_title");
@@ -1398,9 +1613,18 @@ function showerror(raw: unknown, diagKind?: DiagnosisKind | null, allowRetry = f
     return;
   }
 
+  if (msg.startsWith("E25:")) {
+    officewarnbanner.hidden = false;
+    errorel.hidden = true;
+    responseel.scrollTop = 0;
+    return;
+  }
+
   errorel.hidden = false;
+  errorsettingsbtn.textContent = t("bubble_btn_open_settings");
   errorsettingsbtn.hidden = true;
   errorretrybtn.hidden = !allowRetry || !lastsubmission;
+  errormcprestartbtn.hidden = true;
 
   if (diagKind && diagKind !== "ok") {
     errordiagcodeel.textContent = diagKind;
@@ -1444,6 +1668,21 @@ function showerror(raw: unknown, diagKind?: DiagnosisKind | null, allowRetry = f
   } else if (msg.startsWith("E23:")) {
     errortitleel.textContent = t("e23_title");
     errordescel.textContent = t("e23_desc");
+  } else if (msg.startsWith("E26:")) {
+    errortitleel.textContent = t("ai_err_e26");
+    errordescel.textContent = msg.slice(4).trim() || t("ai_err_e26");
+    errorsettingsbtn.hidden = false;
+  } else if (msg.startsWith("E27:")) {
+    errortitleel.textContent = t("ai_err_e27");
+    errordescel.textContent = msg.slice(4).trim() || t("ai_err_e27");
+  } else if (msg.startsWith("E28:")) {
+    errortitleel.textContent = t("ai_err_e28");
+    errordescel.textContent = `${t("ai_err_e28")} ${t("voice_mic_perm_hint")}`;
+    errorsettingsbtn.textContent = t("voice_open_settings");
+    errorsettingsbtn.hidden = false;
+  } else if (msg.startsWith("E29:")) {
+    errortitleel.textContent = t("ai_err_e29");
+    errordescel.textContent = msg.slice(4).trim() || t("ai_err_e29");
   } else {
     const detail = msg.startsWith("E16:") ? msg.slice(4).trim() : msg;
     errortitleel.textContent = t("e16_title");
@@ -1622,6 +1861,7 @@ async function executestreamingsubmission(snap: SubmissionSnapshot): Promise<voi
       aiRole: roleToUse,
       customPrompt: snap.custom_prompt,
       attachments: snap.attachments.length > 0 ? snap.attachments : undefined,
+      includeMcp: attachmcp,
     });
   } catch (err) {
     // 사전 검증 실패(E10, E14, E15, E21, E23 등) 즉시 복구
@@ -1674,6 +1914,20 @@ function applyentitlementstate(info: EntitlementInfo): void {
   rendersessionswitcherpill();
 }
 
+function updateMcpToggleUi(): void {
+  const servers = currentaisettings?.mcp_servers ?? [];
+  const limit = ispro ? 3 : 1;
+  const activeCount = servers.slice(0, limit).filter((s) => s.enabled && s.command.trim()).length;
+  attachmcpbtn.setAttribute("aria-pressed", String(attachmcp));
+  attachmcpbtn.title = activeCount > 0 ? t("bubble_btn_mcp_title") : t("bubble_btn_mcp_empty_title");
+  if (activeCount > 0) {
+    mcpactivecountel.textContent = String(activeCount);
+    mcpactivecountel.hidden = false;
+  } else {
+    mcpactivecountel.hidden = true;
+  }
+}
+
 /** AI 설정(프로바이더, 기본 역할, 커스텀 스킬 등) 반영 */
 function applyaisettingsstate(ai: AiSettingsView): void {
   currentaisettings = ai;
@@ -1685,6 +1939,7 @@ function applyaisettingsstate(ai: AiSettingsView): void {
   renderroles();
   rendercustomskills();
   rendermodelswitcherpill();
+  updateMcpToggleUi();
 }
 
 // ==================== 상단 드래그 · 팝오버 · 퀵 액션 ====================
@@ -1828,42 +2083,90 @@ wellnesssnoozebtn.addEventListener("click", () => {
   }, 10 * 60 * 1000);
 });
 
-// ==================== 5단계 Esc 우선순위 계층 (V34) ====================
-// ① 스트리밍 중지 → ② E24 경고 닫기 → ③ 열린 팝오버 닫기 → ④ Todo 수정 취소 → ⑤ 창 닫기
+// ==================== 6단계 Esc 우선순위 계층 (V38 확장) ====================
+// ① 스트리밍·/wf 워크플로우 중지 / 녹음 취소 → ② MCP 승인 거절 → ③ E24 경고 닫기 → ④ 팝오버 닫기 → ⑤ Todo 수정 취소 → ⑥ 창 닫기
 window.addEventListener("keydown", (event) => {
   if (event.key !== "Escape") return;
   if (event.isComposing || event.keyCode === 229) return;
   event.preventDefault();
+  event.stopPropagation();
 
+  // ① 스트리밍·/wf 워크플로우 중지 / 녹음 취소
+  if (voiceRecorder.getState() === "recording") {
+    voiceRecorder.cancel();
+    return;
+  }
+  // ② MCP 인라인 승인 카드 거절 — 승인 대기 중에도 스트림은 '진행 중'이므로 일반 스트림 중지보다 먼저 판정해야
+  //    거절(프로세스 미실행) + E27 안내가 나온다 (스트림 취소로 빠지면 E27 없이 중단만 됨)
+  if (pendingMcpApproval && !mcpapprovalcard.hidden) {
+    void rejectPendingMcpApproval();
+    return;
+  }
+  // ③ (MCP) 툴 출력 E24 시크릿 확인 바 — 스트림 대기 중이므로 동일하게 먼저 판정해 cancel 결정 전달
+  if (pendingMcpSecret && !secretguardbar.hidden) {
+    secretguardbar.hidden = true;
+    const target = pendingMcpSecret;
+    pendingMcpSecret = null;
+    void respondmcptoolsecretdecision(target.request_id, target.call_id, "cancel");
+    promptinput.focus();
+    return;
+  }
+  if (isWorkflowRunning) {
+    abortRunningWorkflow();
+    return;
+  }
   if (isstreaming && activerequestid) {
     void cancelpetai(activerequestid);
     return;
   }
+  // ② MCP 인라인 승인 카드 거절
+  if (pendingMcpApproval && !mcpapprovalcard.hidden) {
+    void rejectPendingMcpApproval();
+    return;
+  }
+  // ③ E24 시크릿 경고 닫기
   if (!secretguardbar.hidden) {
-    // [취소]와 동일하게 보류된 원문·첨부를 입력창으로 복원 (클립보드 즉시 실행분 유실 방지)
     secretguardbar.hidden = true;
-    if (pendingsecretsubmission) {
+    if (pendingMcpSecret) {
+      const target = pendingMcpSecret;
+      pendingMcpSecret = null;
+      void respondmcptoolsecretdecision(target.request_id, target.call_id, "cancel");
+    } else if (pendingRemoteGuardResolve) {
+      const resolve = pendingRemoteGuardResolve;
+      pendingRemoteGuardResolve = null;
+      resolve(null);
+    } else if (pendingsecretsubmission) {
       restoresubmissiontoinput(pendingsecretsubmission);
     }
     pendingsecretsubmission = null;
     promptinput.focus();
     return;
   }
-  if (!slashpaletteel.hidden || !sessionpopoverel.hidden || !modelpopoverel.hidden) {
+  // ④ 열린 팝오버 닫기
+  if (
+    !slashpaletteel.hidden ||
+    !sessionpopoverel.hidden ||
+    !modelpopoverel.hidden ||
+    !exportpopoverel.hidden
+  ) {
     const returnFocusTo = !slashpaletteel.hidden
       ? promptinput
       : !sessionpopoverel.hidden
         ? sessionswitcherbtn
-        : modelswitcherbtn;
+        : !exportpopoverel.hidden
+          ? sessionexportbtn
+          : modelswitcherbtn;
     closeallpopovers();
     returnFocusTo.focus();
     return;
   }
+  // ⑤ Quick Todo 인라인 수정 취소
   if (editingtodoid !== null) {
     editingtodoid = null;
     rendertodos();
     return;
   }
+  // ⑥ 창 닫기
   void hidepetbubble();
 });
 
@@ -2114,8 +2417,24 @@ errorsettingsbtn.addEventListener("click", () => {
 
 // E24 시크릿 가드 액션
 secretmasksendbtn.addEventListener("click", () => {
-  const snap = pendingsecretsubmission;
   secretguardbar.hidden = true;
+  if (pendingMcpSecret) {
+    const target = pendingMcpSecret;
+    pendingMcpSecret = null;
+    showminitoast(t("e24_masked_notice"));
+    void respondmcptoolsecretdecision(target.request_id, target.call_id, "mask");
+    return;
+  }
+  if (pendingRemoteGuardResolve) {
+    const resolve = pendingRemoteGuardResolve;
+    pendingRemoteGuardResolve = null;
+    const raw = pendingRemoteGuardText;
+    pendingRemoteGuardText = "";
+    showminitoast(t("e24_masked_notice"));
+    resolve(masksecrets(raw));
+    return;
+  }
+  const snap = pendingsecretsubmission;
   pendingsecretsubmission = null;
   if (!snap) return;
 
@@ -2139,8 +2458,22 @@ secretmasksendbtn.addEventListener("click", () => {
 });
 
 secretrawsendbtn.addEventListener("click", () => {
-  const snap = pendingsecretsubmission;
   secretguardbar.hidden = true;
+  if (pendingMcpSecret) {
+    const target = pendingMcpSecret;
+    pendingMcpSecret = null;
+    void respondmcptoolsecretdecision(target.request_id, target.call_id, "raw");
+    return;
+  }
+  if (pendingRemoteGuardResolve) {
+    const resolve = pendingRemoteGuardResolve;
+    pendingRemoteGuardResolve = null;
+    const raw = pendingRemoteGuardText;
+    pendingRemoteGuardText = "";
+    resolve(raw);
+    return;
+  }
+  const snap = pendingsecretsubmission;
   pendingsecretsubmission = null;
   if (!snap) return;
 
@@ -2152,6 +2485,21 @@ secretrawsendbtn.addEventListener("click", () => {
 
 secretcancelbtn.addEventListener("click", () => {
   secretguardbar.hidden = true;
+  if (pendingMcpSecret) {
+    const target = pendingMcpSecret;
+    pendingMcpSecret = null;
+    void respondmcptoolsecretdecision(target.request_id, target.call_id, "cancel");
+    promptinput.focus();
+    return;
+  }
+  if (pendingRemoteGuardResolve) {
+    const resolve = pendingRemoteGuardResolve;
+    pendingRemoteGuardResolve = null;
+    pendingRemoteGuardText = "";
+    resolve(null);
+    promptinput.focus();
+    return;
+  }
   if (pendingsecretsubmission) {
     restoresubmissiontoinput(pendingsecretsubmission);
   }
@@ -2169,7 +2517,7 @@ function updateslashpalette(): void {
     return;
   }
 
-  const all = buildslashcommands(customskills);
+  const all = buildslashcommands(customskills, currentaisettings?.ax_workflows ?? []);
   slashitems = filterslashcommands(all, raw);
   slashactiveidx = 0;
   renderslashpalette();
@@ -2246,6 +2594,11 @@ function executeslashitem(item: SlashCommandItem): void {
 
   if (item.isBriefing) {
     void rundailybriefing();
+    return;
+  }
+
+  if (item.workflow) {
+    void runWorkflowFromBubble(item.workflow, rest);
     return;
   }
 
@@ -2390,7 +2743,11 @@ void listen<AiStreamDonePayload>("ai-stream-done", (event) => {
   const p = event.payload;
   if (!activerequestid || p.request_id !== activerequestid) return;
   loadingel.hidden = true;
-  errorel.hidden = true;
+  // F43: 이번 요청에서 툴 오류 E26 배너를 띄웠다면 완료 시에도 유지 ([🔄 재시작] 접근 보장)
+  if (mcpErrorRequestId !== p.request_id) {
+    errorel.hidden = true;
+  }
+  clearPendingMcpUi(p.request_id);
 
   const target = messages[messages.length - 1];
   if (target?.streaming) {
@@ -2401,6 +2758,9 @@ void listen<AiStreamDonePayload>("ai-stream-done", (event) => {
     target.targetTitle = p.target_title || target.targetTitle || null;
     target.sources = p.sources ?? [];
     target.aborted = p.aborted;
+    if (p.tool_calls && p.tool_calls.length > 0) {
+      target.toolCalls = p.tool_calls;
+    }
   }
 
   activerequestid = null;
@@ -2411,11 +2771,46 @@ void listen<AiStreamDonePayload>("ai-stream-done", (event) => {
   }
   renderchatthread();
   void persistactivesession();
+
+  // F43: E27 안내 문구(`\n\n[E27] ...`)는 화면에만 남기고 /wf 다음 단계 입력·TTS 낭독에서는 제외
+  const downstreamText = stripE27Notice(p.full_text || target?.content || "", p.notice_code);
+  if (pendingWorkflowStepResolve) {
+    const resolve = pendingWorkflowStepResolve;
+    pendingWorkflowStepResolve = null;
+    resolve({ text: downstreamText, aborted: p.aborted });
+  } else if (
+    !p.aborted &&
+    ispro &&
+    currentaisettings?.voice?.tts_enabled !== false &&
+    currentaisettings?.voice?.tts_auto_read &&
+    target?.content &&
+    downstreamText.trim()
+  ) {
+    activeTtsMsgId = target.id;
+    renderchatthread();
+    speakLocalTts(downstreamText, {
+      voiceName: currentaisettings.voice.tts_voice || undefined,
+      rate: currentaisettings.voice.tts_rate ?? 1.0,
+      onEnd: () => {
+        if (activeTtsMsgId === target.id) {
+          activeTtsMsgId = null;
+          renderchatthread();
+        }
+      },
+      onError: () => {
+        if (activeTtsMsgId === target.id) {
+          activeTtsMsgId = null;
+          renderchatthread();
+        }
+      },
+    });
+  }
 });
 
 void listen<AiStreamErrorPayload>("ai-stream-error", (event) => {
   const p = event.payload;
   if (!activerequestid || p.request_id !== activerequestid) return;
+  clearPendingMcpUi(p.request_id);
   rollbackfailedstreamingturn();
   if (lastsubmission) {
     restoresubmissiontoinput(lastsubmission);
@@ -2424,6 +2819,12 @@ void listen<AiStreamErrorPayload>("ai-stream-error", (event) => {
   setbusy(false, false);
   setstatuspill("idle");
   showerror(`${p.code}:${p.message}`, p.diagnosis_kind, true);
+  if (pendingWorkflowStepReject) {
+    const rej = pendingWorkflowStepReject;
+    pendingWorkflowStepReject = null;
+    pendingWorkflowStepResolve = null;
+    rej(new Error(`${p.code}:${p.message}`));
+  }
 });
 
 /** N3: 이미 처리한 클립보드 AX 이벤트 id (리스너·버퍼 중복 실행 방지) */
@@ -3108,3 +3509,513 @@ void listen<boolean>("ghost-mode-changed", (event) => {
 void listen<number>("pet-bubble-tail-offset", (event) => {
   bubbletailel.style.setProperty("--tail-offset", `${event.payload}px`);
 });
+
+// ==================== v0.6.0 F42~F45 핸들러 ====================
+
+let pendingRemoteGuardText = "";
+let pendingWorkflowStepResolve: ((res: { text: string; aborted: boolean }) => void) | null = null;
+let pendingWorkflowStepReject: ((err: Error) => void) | null = null;
+
+// F42: E25 오피스 추출 실패 배너 액션
+btne25capture.addEventListener("click", () => {
+  officewarnbanner.hidden = true;
+  void openregionselector().catch(showerror);
+});
+
+btne25close.addEventListener("click", () => {
+  officewarnbanner.hidden = true;
+});
+
+// F43: 🧰 MCP 도구 토글 & HIL 인라인 승인 카드
+attachmcpbtn.addEventListener("click", () => {
+  attachmcp = !attachmcp;
+  updateMcpToggleUi();
+});
+
+async function rejectPendingMcpApproval(): Promise<void> {
+  const payload = pendingMcpApproval;
+  if (!payload) return;
+  pendingMcpApproval = null;
+  mcpapprovalcard.hidden = true;
+  mcpapprovebtn.disabled = false;
+  mcprejectbtn.disabled = false;
+  mcpapprovebtn.textContent = t("mcp_hil_approve");
+  try {
+    await respondmcptoolapproval(payload.request_id, payload.call_id, false);
+  } catch (err) {
+    showerror(err);
+  }
+}
+
+mcpapprovebtn.addEventListener("click", async () => {
+  const payload = pendingMcpApproval;
+  if (!payload) return;
+  mcpapprovebtn.disabled = true;
+  mcprejectbtn.disabled = true;
+  mcpapprovebtn.textContent = t("mcp_hil_approving");
+  try {
+    await respondmcptoolapproval(payload.request_id, payload.call_id, true);
+  } catch (err) {
+    pendingMcpApproval = null;
+    mcpapprovalcard.hidden = true;
+    mcpapprovebtn.disabled = false;
+    mcprejectbtn.disabled = false;
+    mcpapprovebtn.textContent = t("mcp_hil_approve");
+    showerror(err);
+  }
+});
+
+mcprejectbtn.addEventListener("click", () => {
+  void rejectPendingMcpApproval();
+});
+
+void listen<AiToolApprovalRequiredPayload>("ai-tool-approval-required", (event) => {
+  const p = event.payload;
+  // 지난 요청의 늦은 이벤트는 무시 (백엔드 게이트도 request_id/call_id 불일치 응답을 거부)
+  if (!activerequestid || p.request_id !== activerequestid) return;
+  mcpCallServerIds.set(p.call_id, p.server_id);
+  pendingMcpApproval = p;
+  mcphilround.textContent = t("mcp_hil_round", { round: p.round, max: p.max_rounds });
+  mcphilserver.textContent = p.server_name;
+  mcphiltool.textContent = p.tool_name;
+  try {
+    const parsed = JSON.parse(p.arguments_json);
+    mcphilargs.textContent = JSON.stringify(parsed, null, 2);
+  } catch {
+    mcphilargs.textContent = p.arguments_json || "{}";
+  }
+  mcpapprovebtn.disabled = false;
+  mcprejectbtn.disabled = false;
+  mcpapprovebtn.textContent = t("mcp_hil_approve");
+  mcpapprovalcard.hidden = false;
+  // 안전 포커스: [✓ 이번만 허용] 자동 포커스 금지 (Enter 오입력 승인 차단)
+  mcpapprovalcard.focus();
+  responseel.scrollTop = responseel.scrollHeight;
+});
+
+void listen<AiToolResultPayload>("ai-tool-result", (event) => {
+  const p = event.payload;
+  if (!activerequestid || p.request_id !== activerequestid) return;
+  if (pendingMcpApproval && pendingMcpApproval.call_id === p.call_id) {
+    pendingMcpApproval = null;
+    mcpapprovalcard.hidden = true;
+    mcpapprovebtn.disabled = false;
+    mcprejectbtn.disabled = false;
+    mcpapprovebtn.textContent = t("mcp_hil_approve");
+  }
+
+  const target = messages[messages.length - 1];
+  if (target && target.role === "assistant") {
+    const nextCalls = [...(target.toolCalls ?? [])];
+    const rec: ToolExecutionRecord = {
+      call_id: p.call_id,
+      server_name: p.server_name,
+      tool_name: p.tool_name,
+      arguments_preview: "",
+      status: p.status,
+      output_preview: p.output_preview,
+    };
+    const idx = nextCalls.findIndex((c) => c.call_id === p.call_id);
+    if (idx >= 0) nextCalls[idx] = rec;
+    else nextCalls.push(rec);
+    target.toolCalls = nextCalls;
+    renderchatthread();
+  }
+
+  if (p.status === "approved") {
+    showminitoast(t("toast_s13_mcp", { tool: p.tool_name }), 2000);
+  } else if (p.status === "error" && p.output_preview.startsWith("E26:")) {
+    // F43: 서버 기동 실패·타임아웃·크래시(E26)는 스트림을 끊지 않으므로 여기서 배너 + [🔄 재시작] 노출
+    showMcpToolErrorBanner(p);
+  }
+
+  // 백엔드는 원격 LLM일 때만 secret_detected=true를 보내고 결정이 올 때까지 대기한다.
+  // 프론트에서 원격 여부를 다시 판정하면 판정이 어긋날 때 바가 안 떠 최대 10분 무응답이 되므로 그대로 따른다.
+  if (p.secret_detected) {
+    pendingMcpSecret = p;
+    secretguarddesc.textContent = t("mcp_secret_guard_msg", { tool: p.tool_name });
+    secretguardsample.textContent = p.secret_sample || "••••";
+    secretguardbar.hidden = false;
+  }
+});
+
+/** F43: 스트림 완료·오류 시 해당 요청의 승인 카드·툴 시크릿 확인 바를 정리한다 (취소 후 잔존 카드 클릭 시 무반응 방지) */
+function clearPendingMcpUi(requestId: string): void {
+  if (pendingMcpApproval && pendingMcpApproval.request_id === requestId) {
+    pendingMcpApproval = null;
+    mcpapprovalcard.hidden = true;
+    mcpapprovebtn.disabled = false;
+    mcprejectbtn.disabled = false;
+    mcpapprovebtn.textContent = t("mcp_hil_approve");
+  }
+  if (pendingMcpSecret && pendingMcpSecret.request_id === requestId) {
+    pendingMcpSecret = null;
+    secretguardbar.hidden = true;
+  }
+  mcpCallServerIds.clear();
+}
+
+/** F43: 응답 끝의 E27 안내 문구를 제거한 본문 (화면 표시는 원문 유지) */
+function stripE27Notice(text: string, noticeCode?: string | null): string {
+  if (noticeCode !== "E27") return text;
+  const idx = text.lastIndexOf("[E27]");
+  return idx >= 0 ? text.slice(0, idx).trimEnd() : text;
+}
+
+/** F43: 툴 실행 E26 오류 배너 (diagnosis_kind 코드 태그 + [🔄 재시작] + [설정 열기]) */
+function showMcpToolErrorBanner(p: AiToolResultPayload): void {
+  // 형식: "E26:{diagnosis_kind}: {detail}"
+  const rest = p.output_preview.slice(4);
+  const sep = rest.indexOf(":");
+  const kind = sep > 0 ? rest.slice(0, sep).trim() : "";
+  const detail = sep > 0 ? rest.slice(sep + 1).trim() : rest.trim();
+  showerror(`E26:${detail}`, (kind || null) as DiagnosisKind | null);
+  const byName = currentaisettings?.mcp_servers?.find((s) => s.name === p.server_name)?.id ?? null;
+  mcpRestartServerId = mcpCallServerIds.get(p.call_id) ?? byName;
+  errormcprestartbtn.textContent = t("ai_mcp_restart");
+  errormcprestartbtn.hidden = !mcpRestartServerId;
+  mcpErrorRequestId = p.request_id;
+}
+
+errormcprestartbtn.addEventListener("click", async () => {
+  const serverId = mcpRestartServerId;
+  if (!serverId) return;
+  errormcprestartbtn.disabled = true;
+  try {
+    const r = await restartmcpserver(serverId);
+    if (r.ok) {
+      errorel.hidden = true;
+      mcpErrorRequestId = null;
+      mcpRestartServerId = null;
+      const name = currentaisettings?.mcp_servers?.find((s) => s.id === serverId)?.name ?? serverId;
+      showminitoast(t("toast_s13_mcp", { tool: name }), 2000);
+    } else {
+      showerror(`E26:${r.detail}`, r.diagnosis_kind as DiagnosisKind);
+      errormcprestartbtn.textContent = t("ai_mcp_restart");
+      errormcprestartbtn.hidden = false;
+    }
+  } catch (err) {
+    showerror(err);
+  } finally {
+    errormcprestartbtn.disabled = false;
+  }
+});
+
+// F44: 비침습 음성(STT) 녹음 바 & quick-voice-input 1회 소비
+function formatVoiceTimer(elapsedSecs: number, maxSecs: number): string {
+  const cur = formatmmss(elapsedSecs);
+  const lim = formatmmss(maxSecs);
+  return `${cur} / ${lim}`;
+}
+
+function insertTextAtPromptCursor(text: string): void {
+  const start = promptinput.selectionStart ?? promptinput.value.length;
+  const end = promptinput.selectionEnd ?? promptinput.value.length;
+  const before = promptinput.value.slice(0, start);
+  const after = promptinput.value.slice(end);
+  const spacer = before && !before.endsWith(" ") && !before.endsWith("\n") ? " " : "";
+  const inserted = `${spacer}${text}`;
+  promptinput.value = `${before}${inserted}${after}`;
+  const cursor = before.length + inserted.length;
+  promptinput.setSelectionRange(cursor, cursor);
+  resizeinput();
+  promptinput.focus();
+}
+
+const voiceRecorder = new VoiceRecorderController({
+  onStateChange: (state) => {
+    voicerecordbtn.setAttribute("aria-pressed", String(state === "recording"));
+    if (state === "idle") {
+      voicerecordbar.hidden = true;
+      return;
+    }
+    voicerecordbar.dataset.state = state;
+    voicerecordbar.hidden = false;
+    voicereclabel.textContent =
+      state === "recording" ? t("voice_recording_label") : t("voice_transcribing_label");
+    voicestopbtn.hidden = state !== "recording";
+    const sttProv = currentaisettings?.voice?.stt_provider ?? "active_openai";
+    voicerecprovidertag.textContent =
+      sttProv === "local_whisper" ? t("voice_tag_local_whisper") : t("voice_tag_byok");
+  },
+  onTick: (elapsed, maxSecs, level) => {
+    voicerectimer.textContent = formatVoiceTimer(elapsed, maxSecs);
+    voicerectimer.classList.toggle("is-near-limit", maxSecs - elapsed <= 10);
+    const bars = voicewaveel.querySelectorAll<HTMLElement>("span");
+    bars.forEach((bar, idx) => {
+      const factor = 0.55 + ((idx % 3) * 0.22);
+      const h = Math.max(3, Math.min(14, Math.round(level * 14 * factor)));
+      bar.style.height = `${h}px`;
+    });
+  },
+  onComplete: (res) => {
+    insertTextAtPromptCursor(res.text);
+    showminitoast(t("toast_s14_voice"), 2200);
+    if (currentaisettings?.voice?.stt_auto_send) {
+      formel.requestSubmit();
+    }
+  },
+  onError: (errMsg) => {
+    if (errMsg.includes("STT_EMPTY")) {
+      showerror(`E28:${t("voice_empty_transcript")}`);
+    } else {
+      showerror(errMsg.startsWith("E") ? errMsg : `E28:${errMsg}`);
+    }
+  },
+});
+
+function isSttConfigured(): boolean {
+  const voice = currentaisettings?.voice;
+  if (!voice || !voice.stt_enabled) return false;
+  if (voice.stt_provider === "active_openai") {
+    return Boolean(currentaisettings?.provider_configs?.openai?.has_api_key);
+  }
+  return Boolean(voice.stt_base_url?.trim());
+}
+
+async function startVoiceRecordingFromUi(): Promise<void> {
+  if (voiceRecorder.getState() === "recording") {
+    voiceRecorder.stopAndTranscribe();
+    return;
+  }
+  if (!isSttConfigured()) {
+    showerror("E28:STT_NOT_CONFIGURED");
+    return;
+  }
+  const maxSecs = ispro ? 120 : 60;
+  voicerectimer.textContent = formatVoiceTimer(0, maxSecs);
+  voicerectimer.classList.remove("is-near-limit");
+  await voiceRecorder.start(maxSecs);
+}
+
+voicerecordbtn.addEventListener("click", () => {
+  void startVoiceRecordingFromUi();
+});
+
+voicestopbtn.addEventListener("click", () => {
+  voiceRecorder.stopAndTranscribe();
+});
+
+voicecancelbtn.addEventListener("click", () => {
+  voiceRecorder.cancel();
+});
+
+let lastQuickVoiceId = 0;
+function handleQuickVoiceInput(payload: QuickVoiceInputPayload): void {
+  if (typeof payload.id === "number" && payload.id > 0) {
+    if (payload.id <= lastQuickVoiceId) return;
+    lastQuickVoiceId = payload.id;
+  }
+  if (!ispro) {
+    showprobanner();
+    return;
+  }
+  void startVoiceRecordingFromUi();
+}
+
+void listen<QuickVoiceInputPayload>("quick-voice-input", (event) => {
+  handleQuickVoiceInput(event.payload);
+  void takependingquickvoiceinput().catch(() => undefined);
+})
+  .then(() => takependingquickvoiceinput())
+  .then((pending) => {
+    if (pending) handleQuickVoiceInput(pending);
+  })
+  .catch(() => {});
+
+// F45: 세션 내보내기 (.md / .json / 전체 백업)
+sessionexportbtn.addEventListener("click", (e) => {
+  e.stopPropagation();
+  if (messages.length === 0) {
+    showerror("E29:EXPORT_EMPTY_SESSION");
+    return;
+  }
+  const willOpen = exportpopoverel.hidden;
+  closeallpopovers();
+  if (willOpen) {
+    exportpopoverel.hidden = false;
+    sessionexportbtn.setAttribute("aria-expanded", "true");
+  }
+});
+
+async function runSessionExport(mode: "md" | "json" | "all_json"): Promise<void> {
+  closeallpopovers();
+  if ((mode === "json" || mode === "all_json") && !ispro) {
+    showprobanner();
+    return;
+  }
+  if (messages.length === 0 && mode !== "all_json") {
+    showerror("E29:EXPORT_EMPTY_SESSION");
+    return;
+  }
+  try {
+    await persistactivesession();
+    const ext = mode === "md" ? "md" : "json";
+    const defaultName =
+      mode === "all_json" ? "wobble-all-sessions.json" : `wobble-chat.${ext}`;
+    const targetPath = await save({
+      defaultPath: defaultName,
+      filters: [{ name: ext.toUpperCase(), extensions: [ext] }],
+    });
+    if (!targetPath) return;
+
+    if (mode === "all_json") {
+      await exportallchatsessions(targetPath);
+    } else {
+      const sid = activesessionid ?? sessionsstore.active_session_id ?? "";
+      if (!sid) {
+        showerror("E29:EXPORT_EMPTY_SESSION");
+        return;
+      }
+      await exportchatsession(sid, mode, targetPath);
+    }
+    showminitoast(t("toast_s15_export"), 2200);
+  } catch (err) {
+    showerror(err);
+  }
+}
+
+exportmdbtn.addEventListener("click", () => void runSessionExport("md"));
+exportjsonbtn.addEventListener("click", () => void runSessionExport("json"));
+exportallbtn.addEventListener("click", () => void runSessionExport("all_json"));
+
+// F45: /wf 다단계 AX 워크플로우 스테퍼 & 실행
+function renderWorkflowStepper(
+  wf: AxWorkflow,
+  activeIdx: number,
+  aborted: boolean,
+): void {
+  wfprogresstitle.textContent = `⚡ ${wf.name}`;
+  const total = wf.steps.length;
+  wfprogresscounter.textContent = aborted
+    ? t("wf_aborted_badge")
+    : t("wf_progress_counter", { step: Math.min(activeIdx + 1, total), total });
+  wfstepperel.replaceChildren();
+  wf.steps.forEach((step, idx) => {
+    const li = document.createElement("li");
+    li.className = "wf-step";
+    if (idx < activeIdx) {
+      li.dataset.state = "done";
+      li.textContent = `✓ ${step.label}`;
+    } else if (idx === activeIdx) {
+      li.dataset.state = aborted ? "aborted" : "active";
+      li.textContent = `${aborted ? "⏹" : "●"} ${step.label}`;
+    } else {
+      li.dataset.state = "pending";
+      li.textContent = `${idx + 1}. ${step.label}`;
+    }
+    wfstepperel.append(li);
+  });
+  const pct = total > 0 ? Math.round(((aborted ? activeIdx : activeIdx + 1) / total) * 100) : 0;
+  wfbarfillel.style.width = `${pct}%`;
+}
+
+/** F45: /wf 중지 (⏹ 버튼·Esc ① 공용) */
+function abortRunningWorkflow(): void {
+  workflowAbortFlag = true;
+  // 원격 단계 직전 E24 확인 대기 중이면 대기 Promise를 취소로 풀어야 워크플로우가 멈춘다 (미해결 시 무한 대기)
+  if (pendingRemoteGuardResolve) {
+    const resolve = pendingRemoteGuardResolve;
+    pendingRemoteGuardResolve = null;
+    pendingRemoteGuardText = "";
+    secretguardbar.hidden = true;
+    resolve(null);
+  }
+  if (isstreaming && activerequestid) {
+    void cancelpetai(activerequestid);
+  }
+}
+
+wfstopbtn.addEventListener("click", () => {
+  abortRunningWorkflow();
+});
+
+async function runWorkflowFromBubble(wf: AxWorkflow, inputArg: string): Promise<void> {
+  if (busy || isWorkflowRunning) return;
+  let initialInput = inputArg.trim();
+  if (!initialInput) {
+    try {
+      initialInput = (await getclipboardtext()).trim();
+    } catch {
+      initialInput = "";
+    }
+  }
+  if (!initialInput) {
+    showerror("E15:EMPTY_CLIPBOARD");
+    return;
+  }
+
+  isWorkflowRunning = true;
+  workflowAbortFlag = false;
+  wfprogressbar.hidden = false;
+  renderWorkflowStepper(wf, 0, false);
+
+  try {
+    const result = await executeAxWorkflow(wf, initialInput, {
+      isPro: () => ispro,
+      isAborted: () => workflowAbortFlag,
+      onStepStart: (idx) => {
+        renderWorkflowStepper(wf, idx, false);
+      },
+      onStepDone: (idx) => {
+        renderWorkflowStepper(wf, idx + 1, false);
+      },
+      guardRemoteText: async (text) => {
+        if (!currentaisettings) return text;
+        const cfg = currentaisettings.provider_configs?.[currentaisettings.provider];
+        if (!isremotecloudprovider(currentaisettings.provider, cfg?.base_url ?? "")) {
+          return text;
+        }
+        const scan = scanforsecrets([text]);
+        if (!scan.found) return text;
+        pendingRemoteGuardText = text;
+        secretguarddesc.textContent = t("e24_desc");
+        secretguardsample.textContent = scan.sample;
+        secretguardbar.hidden = false;
+        return await new Promise<string | null>((resolve) => {
+          pendingRemoteGuardResolve = resolve;
+        });
+      },
+      runAiPrompt: async (prompt) => {
+        return await new Promise<{ text: string; aborted: boolean }>((resolve, reject) => {
+          pendingWorkflowStepResolve = resolve;
+          pendingWorkflowStepReject = reject;
+          void runai("chat", {
+            prompt,
+            bypassSecretGuard: true,
+          }).catch((err) => {
+            pendingWorkflowStepResolve = null;
+            pendingWorkflowStepReject = null;
+            reject(err instanceof Error ? err : new Error(String(err)));
+          });
+        });
+      },
+    });
+
+    if (result.aborted) {
+      renderWorkflowStepper(wf, result.completedSteps, true);
+      showminitoast(t("s8_stopped"), 2200);
+    } else {
+      showminitoast(
+        t("toast_s16_wf", { done: result.completedSteps, total: result.totalSteps }),
+        2400,
+      );
+      if (result.stepSummaries.length > 0) {
+        const lastMsg = messages[messages.length - 1];
+        if (lastMsg && lastMsg.role === "assistant") {
+          lastMsg.workflowName = wf.name;
+          void persistactivesession();
+        }
+      }
+      window.setTimeout(() => {
+        if (!isWorkflowRunning) wfprogressbar.hidden = true;
+      }, 1500);
+    }
+  } catch (err) {
+    showerror(err);
+    wfprogressbar.hidden = true;
+  } finally {
+    isWorkflowRunning = false;
+    workflowAbortFlag = false;
+  }
+}

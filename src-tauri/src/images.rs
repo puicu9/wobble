@@ -22,10 +22,15 @@ pub fn save_cursor_image(
     entitlement: State<'_, EntitlementState>,
     request: Request<'_>,
 ) -> Result<String, String> {
-    if !entitlement.is_pro() {
-        return Err("PRO_REQUIRED:image".into());
-    }
-    save_image(&app, &request, CURSOR_PREFIX)
+    // N2: 오류 상세를 현재 UI 언어로 현지화
+    let i18n_app = app.clone();
+    let result = (move || -> Result<String, String> {
+        if !entitlement.is_pro() {
+            return Err("PRO_REQUIRED:image".into());
+        }
+        save_image(&app, &request, CURSOR_PREFIX)
+    })();
+    crate::error_i18n::localize_result(&i18n_app, result)
 }
 
 /// 펫 이미지 저장.
@@ -36,10 +41,15 @@ pub fn save_pet_image(
     entitlement: State<'_, EntitlementState>,
     request: Request<'_>,
 ) -> Result<String, String> {
-    if !entitlement.is_pro() {
-        return Err("PRO_REQUIRED:image".into());
-    }
-    save_image(&app, &request, PET_PREFIX)
+    // N2: 오류 상세를 현재 UI 언어로 현지화
+    let i18n_app = app.clone();
+    let result = (move || -> Result<String, String> {
+        if !entitlement.is_pro() {
+            return Err("PRO_REQUIRED:image".into());
+        }
+        save_image(&app, &request, PET_PREFIX)
+    })();
+    crate::error_i18n::localize_result(&i18n_app, result)
 }
 
 /// 경로 이동 문자가 없는 단순 파일명인지 검사한다.

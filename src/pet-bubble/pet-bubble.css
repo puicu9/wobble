@@ -2499,6 +2499,593 @@ body {
   color: #6e665d;
 }
 
+/* ==========================================================================
+   v0.6.0 확장 UI (V9~V12: 오피스 칩 · MCP HIL · 비침습 음성 · /wf 스테퍼)
+   ========================================================================== */
+
+/* V9 오피스 문서 첨부 칩 (PDF/DOCX/XLSX) */
+.attach-chip[data-kind="office"][data-doc-type="pdf"] {
+  background: var(--office-pdf-bg);
+  border-color: var(--office-pdf-border);
+  color: var(--office-pdf-text);
+}
+
+.attach-chip[data-kind="office"][data-doc-type="docx"] {
+  background: var(--office-docx-bg);
+  border-color: var(--office-docx-border);
+  color: var(--office-docx-text);
+}
+
+.attach-chip[data-kind="office"][data-doc-type="xlsx"] {
+  background: var(--office-xlsx-bg);
+  border-color: var(--office-xlsx-border);
+  color: var(--office-xlsx-text);
+}
+
+.source-loc {
+  padding: 1px 4px;
+  border-radius: var(--source-loc-radius, 4px);
+  background: var(--source-loc-bg);
+  color: var(--source-loc-text);
+  font-size: var(--source-loc-fs, 10px);
+}
+
+/* V9 E25 오피스 추출 실패 경고 배너 */
+.office-warn-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: var(--office-warn-bg);
+  border: 1px solid var(--office-warn-border);
+}
+
+.office-warn-title {
+  font-size: 12px;
+  color: var(--office-warn-accent);
+}
+
+.office-warn-desc {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text);
+}
+
+.office-warn-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.office-warn-cta {
+  padding: 4px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--office-warn-cta-border);
+  background: var(--office-warn-cta-bg);
+  color: var(--office-warn-cta-text);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.office-warn-cta:hover {
+  background: var(--office-warn-cta-hover);
+}
+
+.office-warn-close {
+  padding: 4px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--muted);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+/* V10 🧰 MCP 도구 토글 + 카운트 점 */
+.attach-mcp-btn {
+  position: relative;
+}
+
+.attach-mcp-btn[aria-pressed="true"] {
+  background: var(--mcp-toggle-active-bg);
+  border-color: var(--mcp-toggle-active-border);
+  color: var(--mcp-toggle-active-text);
+}
+
+.attach-badge-dot {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  border-radius: 999px;
+  background: var(--mcp-count-dot-bg);
+  color: var(--mcp-count-dot-text);
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 14px;
+  text-align: center;
+}
+
+/* V10 MCP 인라인 승인 카드 (HIL) */
+.mcp-hil-card {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 10px 12px;
+  border-radius: var(--mcp-hil-radius, 12px);
+  background: var(--mcp-hil-bg);
+  border: 1px solid var(--mcp-hil-border);
+  border-left: 3px solid var(--mcp-hil-accent-bar);
+  box-shadow: var(--mcp-hil-shadow);
+  outline: none;
+}
+
+.mcp-hil-card:focus-visible {
+  box-shadow: var(--focus-ring);
+}
+
+.mcp-hil-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.mcp-hil-heading {
+  font-size: 12.5px;
+  color: var(--text);
+}
+
+.mcp-hil-round {
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--mcp-hil-round-bg);
+  color: var(--mcp-hil-round-text);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.mcp-hil-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.mcp-hil-server {
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--mcp-hil-server-bg);
+  color: var(--mcp-hil-server-text);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.mcp-hil-tool {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--mcp-hil-tool-color);
+}
+
+.mcp-hil-json {
+  margin: 0;
+  padding: 7px 9px;
+  max-height: var(--mcp-hil-json-max-h, 120px);
+  overflow: auto;
+  border-radius: 6px;
+  background: var(--mcp-hil-json-bg);
+  border: 1px solid var(--mcp-hil-json-border);
+  color: var(--mcp-hil-json-text);
+  font-size: 11px;
+  line-height: 1.4;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.mcp-hil-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.mcp-approve-btn {
+  padding: 5px 12px;
+  border: 0;
+  border-radius: 7px;
+  background: var(--mcp-approve-bg);
+  color: var(--mcp-approve-text);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.mcp-approve-btn:hover:not(:disabled) {
+  background: var(--mcp-approve-bg-hover);
+}
+
+.mcp-approve-btn:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+
+.mcp-reject-btn {
+  padding: 5px 12px;
+  border: 1px solid var(--mcp-reject-border);
+  border-radius: 7px;
+  background: var(--mcp-reject-bg);
+  color: var(--mcp-reject-text);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.mcp-reject-btn:hover:not(:disabled) {
+  background: var(--mcp-reject-hover);
+}
+
+.mcp-hil-esc-hint {
+  margin: 0;
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+/* V10 접이식 MCP 툴 결과 배지 */
+.mcp-result-badge {
+  margin-bottom: 6px;
+  border-radius: var(--mcp-result-radius, 8px);
+  border: 1px solid var(--mcp-result-border);
+  background: var(--mcp-result-bg);
+  font-size: 11.5px;
+  overflow: hidden;
+}
+
+.mcp-result-badge[data-status="approved"] {
+  border-color: var(--mcp-result-ok-border);
+}
+
+.mcp-result-badge[data-status="rejected"] {
+  border-color: var(--mcp-result-rej-border);
+}
+
+.mcp-result-badge[data-status="error"] {
+  border-color: var(--mcp-result-err-border);
+}
+
+.mcp-result-badge > summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 9px;
+  cursor: pointer;
+  font-weight: 600;
+  user-select: none;
+}
+
+.mcp-result-status {
+  margin-left: auto;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+}
+
+.mcp-result-badge[data-status="approved"] .mcp-result-status {
+  background: var(--mcp-result-ok-bg);
+  color: var(--mcp-result-ok-text);
+}
+
+.mcp-result-badge[data-status="rejected"] .mcp-result-status {
+  background: var(--mcp-result-rej-bg);
+  color: var(--mcp-result-rej-text);
+}
+
+.mcp-result-badge[data-status="error"] .mcp-result-status {
+  background: var(--mcp-result-err-bg);
+  color: var(--mcp-result-err-text);
+}
+
+.mcp-result-body {
+  padding: 6px 9px 8px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.mcp-result-pre {
+  margin: 0;
+  padding: 5px 7px;
+  max-height: var(--mcp-result-preview-max-h, 140px);
+  overflow: auto;
+  border-radius: 5px;
+  background: var(--mcp-hil-json-bg);
+  font-size: 10.5px;
+  line-height: 1.4;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+/* V11 비침습 음성 녹음 바 & 로컬 TTS 버튼 */
+.voice-record-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  margin-bottom: 6px;
+  border-radius: var(--voice-rec-radius, 8px);
+  background: var(--voice-rec-bg);
+  border: 1px solid var(--voice-rec-border);
+  color: var(--voice-rec-text);
+  font-size: 11.5px;
+}
+
+.voice-record-bar[data-state="transcribing"] {
+  background: var(--voice-transcribing-bg);
+  border-color: var(--voice-transcribing-border);
+  color: var(--voice-transcribing-text);
+}
+
+.voice-rec-left {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.voice-rec-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--voice-rec-accent);
+  animation: voice-pulse var(--voice-pulse-duration, 1100ms) ease-in-out infinite;
+}
+
+.voice-record-bar[data-state="transcribing"] .voice-rec-dot {
+  background: var(--voice-transcribing-text);
+}
+
+@keyframes voice-pulse {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.8);
+  }
+}
+
+.voice-rec-timer {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--voice-rec-muted);
+}
+
+.voice-rec-timer.is-near-limit {
+  color: var(--voice-rec-accent);
+  font-weight: 700;
+}
+
+.voice-wave {
+  display: flex;
+  align-items: center;
+  gap: var(--voice-wave-gap, 2px);
+  height: 14px;
+}
+
+.voice-wave span {
+  display: block;
+  width: var(--voice-wave-w, 3px);
+  height: 4px;
+  border-radius: 2px;
+  background: var(--voice-wave-bar-bg);
+  transition: height 100ms ease;
+}
+
+.voice-record-bar[data-state="transcribing"] .voice-wave {
+  display: none;
+}
+
+.voice-rec-provider-tag {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  font-size: 10px;
+  color: var(--muted);
+}
+
+.voice-rec-actions {
+  display: flex;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.voice-stop-btn {
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--voice-rec-border);
+  background: var(--panel);
+  color: var(--voice-rec-accent);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.voice-cancel-btn {
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--muted);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.voice-mic-btn[aria-pressed="true"] {
+  background: var(--voice-rec-bg);
+  border-color: var(--voice-rec-border);
+  color: var(--voice-rec-accent);
+}
+
+.msg-tts-btn {
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--tts-btn-border);
+  background: var(--tts-btn-bg);
+  color: var(--tts-btn-text);
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.msg-tts-btn[aria-pressed="true"] {
+  background: var(--tts-btn-active-bg);
+  border-color: var(--tts-btn-active-border);
+  color: var(--tts-btn-active-text);
+}
+
+/* V12 /wf 워크플로우 진행 스테퍼 바 & 세션 내보내기 팝오버 */
+.wf-progress-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: var(--wf-bar-radius, 8px);
+  background: var(--wf-bar-bg);
+  border: 1px solid var(--wf-bar-border);
+}
+
+.wf-progress-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.wf-progress-title {
+  font-size: 12px;
+  color: var(--text);
+}
+
+.wf-progress-counter {
+  font-size: 11px;
+  color: var(--muted);
+  margin-left: auto;
+}
+
+.wf-stop-btn {
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--danger-border);
+  background: var(--panel);
+  color: var(--danger);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.wf-stepper {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.wf-step {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--wf-step-pending-bg);
+  border: 1px solid var(--wf-step-pending-border);
+  color: var(--wf-step-pending-text);
+}
+
+.wf-step[data-state="done"] {
+  background: var(--wf-step-done-bg);
+  border-color: var(--wf-step-done-bg);
+  color: var(--wf-step-done-text);
+}
+
+.wf-step[data-state="active"] {
+  background: var(--wf-step-active-bg);
+  border-color: var(--wf-step-active-bg);
+  color: var(--wf-step-active-text);
+  font-weight: 600;
+}
+
+.wf-step[data-state="aborted"] {
+  background: var(--wf-step-aborted-bg);
+  border-color: var(--wf-step-aborted-border);
+  color: var(--wf-step-aborted-text);
+}
+
+.wf-bar-track {
+  height: 4px;
+  border-radius: 999px;
+  background: var(--wf-progress-track);
+  overflow: hidden;
+}
+
+.wf-bar-fill {
+  height: 100%;
+  width: 0%;
+  background: var(--wf-progress-fill);
+  transition: width 200ms ease;
+}
+
+.export-popover {
+  width: var(--export-popover-w, 224px);
+  padding: 5px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.export-menu-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 9px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.export-menu-item:hover {
+  background: var(--export-item-hover);
+}
+
+.export-fmt-badge {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--export-fmt-badge-bg);
+  color: var(--export-fmt-badge-text);
+  font-size: 10.5px;
+}
+
+.error-diag-actions-inline {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
 [hidden] {
   display: none !important;
 }

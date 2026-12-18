@@ -510,3 +510,246 @@ body {
   background: var(--privacy-cloud-badge-bg);
   color: var(--privacy-cloud-badge-text);
 }
+
+/* ==========================================================================
+   v0.6.0 설정 UI (V13~V14: 지식 색인 요약 · MCP 서버 관리 · 음성 · AX 워크플로우)
+   ========================================================================== */
+
+.section-divider {
+  border: 0;
+  border-top: 1px solid var(--border);
+  margin: var(--space-2) 0;
+}
+
+/* V13 지식 폴더 색인 요약 바 */
+.index-summary-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  border-radius: var(--index-summary-radius, 8px);
+  background: var(--index-summary-bg);
+  border: 1px solid var(--index-summary-border);
+}
+
+.index-pills {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.index-pill {
+  padding: 2px 8px;
+  border-radius: var(--radius-full);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+}
+
+.index-pill--total {
+  background: var(--index-pill-total-bg);
+  border: 1px solid var(--index-pill-total-border);
+  color: var(--index-pill-total-text);
+}
+
+.index-pill--office {
+  background: var(--index-pill-office-bg);
+  border: 1px solid var(--index-pill-office-border);
+  color: var(--index-pill-office-text);
+}
+
+.index-pill--skip {
+  background: var(--index-pill-skip-bg);
+  border: 1px solid var(--index-pill-skip-border);
+  color: var(--index-pill-skip-text);
+}
+
+.index-summary-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* V13 MCP 서버 카드 & 4종 진단 카드 */
+.mcp-server-list,
+.wf-builtin-list,
+.wf-custom-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.mcp-server-card,
+.wf-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: 10px 12px;
+  border-radius: var(--mcp-card-radius, 8px);
+  background: var(--mcp-card-bg);
+  border: 1px solid var(--mcp-card-border);
+}
+
+.mcp-card-head,
+.wf-card-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.mcp-status-pill {
+  padding: 2px 8px;
+  border-radius: var(--radius-full);
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  color: var(--muted);
+}
+
+.mcp-status-pill[data-status="ok"] {
+  background: var(--mcp-result-ok-bg);
+  border-color: var(--mcp-result-ok-border);
+  color: var(--mcp-result-ok-text);
+}
+
+.mcp-status-pill[data-status="error"] {
+  background: var(--mcp-result-err-bg);
+  border-color: var(--mcp-result-err-border);
+  color: var(--mcp-result-err-text);
+}
+
+.mcp-restart-btn {
+  border-color: var(--mcp-restart-border);
+  background: var(--mcp-restart-bg);
+  color: var(--mcp-restart-text);
+}
+
+.mcp-restart-btn:hover {
+  background: var(--mcp-restart-hover);
+}
+
+.mcp-env-table {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.mcp-env-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.mcp-env-row input[type="text"],
+.mcp-env-row input[type="password"] {
+  flex: 1 1 120px;
+}
+
+.mcp-diag-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--panel);
+  font-size: var(--fs-xs);
+}
+
+.mcp-diag-card[data-kind="ok"] {
+  background: var(--diag-ok-bg);
+  border-color: var(--diag-ok-border);
+  color: var(--diag-ok-text);
+}
+
+.mcp-diag-card[data-kind="command_not_found"] {
+  background: var(--mcp-diag-path-bg);
+  border-color: var(--mcp-diag-path-border);
+  color: var(--mcp-diag-path-text);
+}
+
+.mcp-diag-card[data-kind="spawn_failed"],
+.mcp-diag-card[data-kind="timeout"],
+.mcp-diag-card[data-kind="protocol_error"],
+.mcp-diag-card[data-kind="unknown"] {
+  background: var(--diag-err-bg);
+  border-color: var(--diag-err-border);
+  color: var(--diag-err-text);
+}
+
+.mcp-diag-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.mcp-diag-tools {
+  display: flex;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.mcp-tool-pill {
+  padding: 2px 7px;
+  border-radius: var(--radius-full);
+  background: var(--mcp-tool-pill-bg);
+  border: 1px solid var(--mcp-tool-pill-border);
+  font-size: 11px;
+}
+
+/* V14 음성 비침습 안내 & 워크플로우 */
+.voice-noninvasive-note {
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--info-soft);
+  border: 1px solid var(--info-border);
+  color: var(--info);
+}
+
+.wf-builtin-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  font-size: var(--fs-xs);
+}
+
+.wf-step-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border-radius: var(--radius-sm);
+  background: var(--panel);
+  border: 1px solid var(--border);
+}
+
+.wf-step-row-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.wf-step-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-size: 11px;
+  font-weight: 700;
+}

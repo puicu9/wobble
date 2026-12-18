@@ -1,6 +1,6 @@
 [package]
 name = "wobble"
-version = "0.5.0"
+version = "0.6.0"
 description = "마우스를 흔들면 커서를 크게 보여 주는 트레이 유틸리티"
 edition = "2024"
 
@@ -31,6 +31,12 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tauri-plugin-store = "2"
 tauri-plugin-dialog = "2"
+# F42: 오피스 문서(.pdf/.docx/.xlsx) 순수 Rust 파싱 (C 컴파일러/네이티브 바인딩 미의존)
+# zip 2.6은 `deflate-flate2` 단독 시 flate2 백엔드가 비활성이라 빌드 불가 → 계약서 폴백 `deflate`(flate2 rust_backend=miniz_oxide + zopfli, 모두 순수 Rust)
+zip = { version = "2", default-features = false, features = ["deflate"] }
+quick-xml = "0.37"
+# lopdf 0.36은 nom 파서가 기본 내장(별도 `nom_parser` 피처 없음) — 기본 피처(chrono/rayon 등)만 끈다
+lopdf = { version = "0.36", default-features = false }
 
 # 흔들기 강조 중 실제 OS 커서 숨김 (SetSystemCursor / SystemParametersInfoW)
 # 전체 화면 앱 감지 (SHQueryUserNotificationState)

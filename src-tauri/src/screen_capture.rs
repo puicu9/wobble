@@ -34,39 +34,49 @@ pub struct CaptureTarget {
 /// 현재 활성 창(Wobble 자체 창이면 펫/말풍선이 위치한 모니터)을 캡처해 Base64 PNG로 반환한다.
 #[tauri::command]
 pub fn capture_screen(app: AppHandle) -> Result<CaptureResult, String> {
-    capture_active_or_screen(Some(&app))
+    // N2: 오류 상세를 현재 UI 언어로 현지화
+    let i18n_app = app.clone();
+    let result = (move || -> Result<CaptureResult, String> {
+        capture_active_or_screen(Some(&app))
+    })();
+    crate::error_i18n::localize_result(&i18n_app, result)
 }
 
 /// 캡처 가능한 창 목록과 모니터 목록을 수집해 반환한다.
 #[tauri::command]
 pub fn list_capture_targets(app: AppHandle) -> Result<Vec<CaptureTarget>, String> {
-    let mut targets = Vec::new();
+    // N2: 오류 상세를 현재 UI 언어로 현지화
+    let i18n_app = app.clone();
+    let result = (move || -> Result<Vec<CaptureTarget>, String> {
+        let mut targets = Vec::new();
 
-    if let Ok(monitors) = app.available_monitors() {
-        for (idx, monitor) in monitors.into_iter().enumerate() {
-            let pos = monitor.position();
-            let size = monitor.size();
-            let title = match monitor.name() {
-                Some(name) if !name.trim().is_empty() => {
-                    format!("Monitor {}: {} ({}×{})", idx + 1, name.trim(), size.width, size.height)
-                }
-                _ => format!("Monitor {} ({}×{})", idx + 1, size.width, size.height),
-            };
-            targets.push(CaptureTarget {
-                id: format!("monitor:{idx}"),
-                kind: "monitor".to_string(),
-                title,
-                hwnd: 0,
-                x: pos.x,
-                y: pos.y,
-                width: size.width as i32,
-                height: size.height as i32,
-            });
+        if let Ok(monitors) = app.available_monitors() {
+            for (idx, monitor) in monitors.into_iter().enumerate() {
+                let pos = monitor.position();
+                let size = monitor.size();
+                let title = match monitor.name() {
+                    Some(name) if !name.trim().is_empty() => {
+                        format!("Monitor {}: {} ({}×{})", idx + 1, name.trim(), size.width, size.height)
+                    }
+                    _ => format!("Monitor {} ({}×{})", idx + 1, size.width, size.height),
+                };
+                targets.push(CaptureTarget {
+                    id: format!("monitor:{idx}"),
+                    kind: "monitor".to_string(),
+                    title,
+                    hwnd: 0,
+                    x: pos.x,
+                    y: pos.y,
+                    width: size.width as i32,
+                    height: size.height as i32,
+                });
+            }
         }
-    }
 
-    targets.extend(enumerate_visible_windows());
-    Ok(targets)
+        targets.extend(enumerate_visible_windows());
+        Ok(targets)
+    })();
+    crate::error_i18n::localize_result(&i18n_app, result)
 }
 
 /// 지정한 대상(창·영역·모니터)을 캡처해 Base64 PNG로 반환한다.
@@ -80,30 +90,35 @@ pub fn capture_target(
     width: Option<i32>,
     height: Option<i32>,
 ) -> Result<CaptureResult, String> {
-    match kind.trim().to_ascii_lowercase().as_str() {
-        "window" => {
-            let hwnd_val = hwnd.filter(|&h| h != 0).ok_or_else(|| {
-                "창 캡처에는 유효한 hwnd가 필요합니다.".to_string()
-            })?;
-            capture_window_by_hwnd(hwnd_val)
-        }
-        "region" | "monitor" => {
-            let rx = x.unwrap_or(0);
-            let ry = y.unwrap_or(0);
-            let rw = width.unwrap_or(0);
-            let rh = height.unwrap_or(0);
-            if rw <= 0 || rh <= 0 {
-                return Err("캡처 영역의 너비와 높이는 0보다 커야 합니다.".into());
+    // N2: 오류 상세를 현재 UI 언어로 현지화
+    let i18n_app = app.clone();
+    let result = (move || -> Result<CaptureResult, String> {
+        match kind.trim().to_ascii_lowercase().as_str() {
+            "window" => {
+                let hwnd_val = hwnd.filter(|&h| h != 0).ok_or_else(|| {
+                    "창 캡처에는 유효한 hwnd가 필요합니다.".to_string()
+                })?;
+                capture_window_by_hwnd(hwnd_val)
             }
-            let title = if kind.eq_ignore_ascii_case("monitor") {
-                "Monitor".to_string()
-            } else {
-                "Selected Region".to_string()
-            };
-            capture_rect(rx, ry, rw as u32, rh as u32, title)
+            "region" | "monitor" => {
+                let rx = x.unwrap_or(0);
+                let ry = y.unwrap_or(0);
+                let rw = width.unwrap_or(0);
+                let rh = height.unwrap_or(0);
+                if rw <= 0 || rh <= 0 {
+                    return Err("캡처 영역의 너비와 높이는 0보다 커야 합니다.".into());
+                }
+                let title = if kind.eq_ignore_ascii_case("monitor") {
+                    "Monitor".to_string()
+                } else {
+                    "Selected Region".to_string()
+                };
+                capture_rect(rx, ry, rw as u32, rh as u32, title)
+            }
+            _ => capture_active_or_screen(Some(&app)),
         }
-        _ => capture_active_or_screen(Some(&app)),
-    }
+    })();
+    crate::error_i18n::localize_result(&i18n_app, result)
 }
 
 /// `region-select` 오버레이가 물리 가상 화면 좌표를 정확히 환산할 수 있도록 전달하는 경계 정보
@@ -118,28 +133,33 @@ pub struct RegionSelectBounds {
 /// 말풍선을 숨기고 전체 화면 영역 선택 오버레이(`region-select`)를 연다.
 #[tauri::command]
 pub fn open_region_selector(app: AppHandle) -> Result<(), String> {
-    if let Some(bubble) = app.get_webview_window("pet-bubble") {
-        let _ = bubble.hide();
-    }
-    let selector = app
-        .get_webview_window("region-select")
-        .ok_or_else(|| "region-select 창을 찾을 수 없습니다.".to_string())?;
+    // N2: 오류 상세를 현재 UI 언어로 현지화
+    let i18n_app = app.clone();
+    let result = (move || -> Result<(), String> {
+        if let Some(bubble) = app.get_webview_window("pet-bubble") {
+            let _ = bubble.hide();
+        }
+        let selector = app
+            .get_webview_window("region-select")
+            .ok_or_else(|| "region-select 창을 찾을 수 없습니다.".to_string())?;
 
-    let (vx, vy, vw, vh) = virtual_screen_bounds(&app)?;
-    let _ = selector.set_position(PhysicalPosition::new(vx, vy));
-    let _ = selector.set_size(PhysicalSize::new(vw as u32, vh as u32));
-    selector.show().map_err(|e| e.to_string())?;
-    let _ = selector.set_focus();
-    let _ = selector.emit(
-        "region-select-open",
-        RegionSelectBounds {
-            x: vx,
-            y: vy,
-            width: vw,
-            height: vh,
-        },
-    );
-    Ok(())
+        let (vx, vy, vw, vh) = virtual_screen_bounds(&app)?;
+        let _ = selector.set_position(PhysicalPosition::new(vx, vy));
+        let _ = selector.set_size(PhysicalSize::new(vw as u32, vh as u32));
+        selector.show().map_err(|e| e.to_string())?;
+        let _ = selector.set_focus();
+        let _ = selector.emit(
+            "region-select-open",
+            RegionSelectBounds {
+                x: vx,
+                y: vy,
+                width: vw,
+                height: vh,
+            },
+        );
+        Ok(())
+    })();
+    crate::error_i18n::localize_result(&i18n_app, result)
 }
 
 /// 선택 오버레이(`region-select`)를 숨기고 DWM 합성 완료 후 캡처 결과를 `pet-bubble`로 전달한다.
@@ -176,24 +196,34 @@ pub fn finish_region_selection(
     width: i32,
     height: i32,
 ) -> Result<(), String> {
-    let app_for_capture = app.clone();
-    finish_selection_with(app, move || {
-        capture_target(
-            app_for_capture,
-            "region".to_string(),
-            None,
-            Some(x),
-            Some(y),
-            Some(width),
-            Some(height),
-        )
-    })
+    // N2: 오류 상세를 현재 UI 언어로 현지화
+    let i18n_app = app.clone();
+    let result = (move || -> Result<(), String> {
+        let app_for_capture = app.clone();
+        finish_selection_with(app, move || {
+            capture_target(
+                app_for_capture,
+                "region".to_string(),
+                None,
+                Some(x),
+                Some(y),
+                Some(width),
+                Some(height),
+            )
+        })
+    })();
+    crate::error_i18n::localize_result(&i18n_app, result)
 }
 
 /// 창 선택을 완료하고 지정된 `hwnd` 창을 캡처해 `pet-bubble`로 전달한 뒤 말풍선을 다시 연다.
 #[tauri::command]
 pub fn finish_window_selection(app: AppHandle, hwnd: isize) -> Result<(), String> {
-    finish_selection_with(app, move || capture_window_by_hwnd(hwnd))
+    // N2: 오류 상세를 현재 UI 언어로 현지화
+    let i18n_app = app.clone();
+    let result = (move || -> Result<(), String> {
+        finish_selection_with(app, move || capture_window_by_hwnd(hwnd))
+    })();
+    crate::error_i18n::localize_result(&i18n_app, result)
 }
 
 /// 물리 좌표 `(x, y)`를 포함하는 최상단 일반 앱 창(바탕화면 셸·Wobble 자체 창 제외)을 반환한다.
@@ -205,10 +235,15 @@ pub fn hit_test_window(x: i32, y: i32) -> Option<CaptureTarget> {
 /// 영역 선택을 취소하고 말풍선을 다시 연다.
 #[tauri::command]
 pub fn cancel_region_selection(app: AppHandle) -> Result<(), String> {
-    if let Some(selector) = app.get_webview_window("region-select") {
-        let _ = selector.hide();
-    }
-    crate::pet::show_bubble_window(&app)
+    // N2: 오류 상세를 현재 UI 언어로 현지화
+    let i18n_app = app.clone();
+    let result = (move || -> Result<(), String> {
+        if let Some(selector) = app.get_webview_window("region-select") {
+            let _ = selector.hide();
+        }
+        crate::pet::show_bubble_window(&app)
+    })();
+    crate::error_i18n::localize_result(&i18n_app, result)
 }
 
 #[cfg(target_os = "windows")]

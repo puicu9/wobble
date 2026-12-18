@@ -13,9 +13,10 @@ use serde_json::{Value, json};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_opener::OpenerExt;
 
-use crate::chat_sessions::SourceCitation;
+use crate::chat_sessions::{SourceCitation, ToolExecutionRecord};
 use crate::clipboard_util;
 use crate::license::EntitlementState;
+use crate::mcp;
 use crate::pet::{self, PetMood};
 use crate::screen_capture;
 use crate::settings::{self, AiSettings, AiSettingsUpdateInput, SettingsState};
@@ -1786,12 +1787,31 @@ fn http_post_json(
 }
 
 /// WinHTTP로 JSON GET/POST 요청을 수행하고 응답 본문 문자열을 반환한다.
-#[cfg(target_os = "windows")]
 fn http_request_json(
     method: &str,
     url: &str,
     extra_headers: &[&str],
     body: Option<&str>,
+    timeout_ms: i32,
+) -> Result<String, String> {
+    http_request_raw(
+        method,
+        url,
+        extra_headers,
+        body.map(|_| "application/json"),
+        body.map(str::as_bytes).unwrap_or(&[]),
+        timeout_ms,
+    )
+}
+
+/// WinHTTP로 임의 Content-Type 바이트 본문 요청을 수행한다. (v0.6 F44 multipart STT 업로드 공용)
+#[cfg(target_os = "windows")]
+pub(crate) fn http_request_raw(
+    method: &str,
+    url: &str,
+    extra_headers: &[&str],
+    content_type: Option<&str>,
+    body_bytes: &[u8],
     timeout_ms: i32,
 ) -> Result<String, String> {
     use core::ffi::c_void;
@@ -1860,10 +1880,9 @@ fn http_request_json(
     }
     let _request_guard = WinHttpHandle(request);
 
-    let mut headers = if body.is_some() {
-        String::from("Content-Type: application/json\r\n")
-    } else {
-        String::new()
+    let mut headers = match content_type {
+        Some(ct) => format!("Content-Type: {ct}\r\n"),
+        None => String::new(),
     };
     for h in extra_headers {
         headers.push_str(h);
@@ -1880,7 +1899,6 @@ fn http_request_json(
     } else {
         (headers_w.len() - 1) as u32
     };
-    let body_bytes = body.map(|b| b.as_bytes()).unwrap_or(&[]);
     let body_ptr = if body_bytes.is_empty() {
         std::ptr::null_mut()
     } else {
@@ -1952,11 +1970,12 @@ fn http_request_json(
 }
 
 #[cfg(not(target_os = "windows"))]
-fn http_request_json(
+pub(crate) fn http_request_raw(
     _method: &str,
     _url: &str,
     _extra_headers: &[&str],
-    _body: Option<&str>,
+    _content_type: Option<&str>,
+    _body_bytes: &[u8],
     _timeout_ms: i32,
 ) -> Result<String, String> {
     Err("현재 OS에서는 WinHTTP를 지원하지 않습니다.".into())
@@ -2188,112 +2207,10 @@ fn extract_http_status(message: &str) -> Option<u32> {
     digits.parse().ok().filter(|code| (100..600).contains(code))
 }
 
-/// N2: 프론트 오류 상세(E16/E20/E22 등)로 노출되는 한국어 진단 문구 → 영문 대응표.
-/// 긴 문구가 먼저 치환되도록 길이 내림차순으로 적용한다.
-const ERROR_DETAIL_EN: &[(&str, &str)] = &[
-    // WinHTTP 단계별 실패
-    ("WinHTTP 세션 초기화에 실패했습니다", "Failed to initialize WinHTTP session"),
-    ("서버 연결에 실패했습니다", "Failed to connect to server"),
-    ("HTTP 요청 생성에 실패했습니다", "Failed to create HTTP request"),
-    ("HTTP 요청 전송에 실패했습니다", "Failed to send HTTP request"),
-    ("HTTP 응답 수신에 실패했습니다", "Failed to receive HTTP response"),
-    ("응답 데이터 크기 조회에 실패했습니다", "Failed to query response data size"),
-    ("응답 데이터 읽기에 실패했습니다", "Failed to read response data"),
-    ("현재 OS에서는 WinHTTP를 지원하지 않습니다", "WinHTTP is not supported on this OS"),
-    ("요청이 취소되었습니다", "Request was cancelled"),
-    // WinHTTP 오류 코드 힌트
-    ("요청/응답 타임아웃", "request/response timed out"),
-    ("호스트 DNS 조회 실패", "host DNS lookup failed"),
-    ("서버에 연결할 수 없음", "cannot connect to server"),
-    ("서버와의 연결이 중단됨", "connection to server was reset"),
-    ("올바르지 않은 HTTP 응답", "invalid HTTP response"),
-    ("TLS/보안 연결 실패", "TLS/secure connection failed"),
-    ("WinHTTP 오류", "WinHTTP error"),
-    // URL 파싱
-    ("지원하지 않는 URL 스킴입니다 (http/https만 허용)", "Unsupported URL scheme (only http/https allowed)"),
-    ("호스트가 비어 있습니다", "Host is empty"),
-    ("잘못된 포트 번호입니다", "Invalid port number"),
-    // 응답 파싱
-    ("JSON 파싱 실패", "Failed to parse JSON"),
-    ("지원하지 않는 AI 프로바이더입니다", "Unsupported AI provider"),
-    ("Gemini 응답 후보(candidates)가 비어 있습니다", "Gemini returned no candidates"),
-    ("Gemini 응답이 최대 토큰 제한으로 비어 있습니다", "Gemini response is empty due to the max token limit"),
-    ("Gemini 응답이 차단되거나 비정상 종료되었습니다", "Gemini response was blocked or ended abnormally"),
-    ("Gemini 요청이 차단되었습니다", "Gemini request was blocked"),
-    ("AI 응답 본문이 비어 있습니다", "AI response body is empty"),
-    ("응답 본문이 비어 있습니다", "response body is empty"),
-    // 노트·웹훅
-    ("전송할 내용이 비어 있습니다", "There is no content to send"),
-    ("저장할 노트 내용이 비어 있습니다", "There is no note content to save"),
-    ("기본 노트 경로를 확인할 수 없습니다", "Could not resolve the default note path"),
-    ("노트 파일 메타데이터 조회 실패", "Failed to read note file metadata"),
-    ("노트 디렉터리 생성 실패", "Failed to create note directory"),
-    ("노트 폴더 생성 실패", "Failed to create note folder"),
-    ("노트 폴더 열기 실패", "Failed to open note folder"),
-    ("노트 파일 생성 실패", "Failed to create note file"),
-    ("노트 파일 열기 실패", "Failed to open note file"),
-    ("노트 파일 탐색 실패", "Failed to seek note file"),
-    ("노트 파일 읽기 실패", "Failed to read note file"),
-    ("노트 파일 쓰기 실패", "Failed to write note file"),
-];
-
-/// 한글 음절·자모 여부 (N2 검증용)
-pub(crate) fn is_hangul(c: char) -> bool {
-    matches!(c as u32, 0xAC00..=0xD7A3 | 0x1100..=0x11FF | 0x3130..=0x318F | 0xA960..=0xA97F | 0xD7B0..=0xD7FF)
-}
-
-/// N2: 오류 상세를 현재 언어에 맞춘다. ko는 원문 유지, en은 대응표로 치환한 뒤
-/// OS 메시지 등 남은 한글 토큰을 제거해 한국어가 1자도 섞이지 않게 한다.
-pub(crate) fn localize_error_detail(lang: &str, message: &str) -> String {
-    if lang == "ko" || !message.chars().any(is_hangul) {
-        return message.to_string();
-    }
-    let mut table: Vec<&(&str, &str)> = ERROR_DETAIL_EN.iter().collect();
-    table.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
-    let mut out = message.to_string();
-    for (ko, en) in table {
-        if out.contains(ko) {
-            out = out.replace(ko, en);
-        }
-    }
-    if !out.chars().any(is_hangul) {
-        return out;
-    }
-    // 안전망: `E16:` 같은 오류 코드 접두는 보존하고, 한글이 포함된 공백 단위 토큰을 제거한다
-    let (code_prefix, rest) = match out.split_once(':') {
-        Some((code, rest))
-            if (2..=4).contains(&code.len())
-                && code.starts_with('E')
-                && code[1..].chars().all(|c| c.is_ascii_digit()) =>
-        {
-            (format!("{code}:"), rest.to_string())
-        }
-        _ => (String::new(), out.clone()),
-    };
-    let kept: Vec<&str> = rest
-        .split_whitespace()
-        .filter(|tok| !tok.chars().any(is_hangul))
-        .collect();
-    let cleaned = kept
-        .join(" ")
-        .replace(" :", ":")
-        .replace("( ", "(")
-        .replace(" )", ")");
-    let cleaned = cleaned.trim().trim_end_matches([':', ',']).trim();
-    if cleaned.chars().any(|c| c.is_ascii_alphanumeric()) {
-        format!("{code_prefix}{cleaned}")
-    } else {
-        format!("{code_prefix}Operation failed")
-    }
-}
-
-/// 현재 UI 언어(`ko`/`en`)로 오류 결과를 현지화한다. (커맨드 경계용)
-fn localize_result<T>(app: &AppHandle, result: Result<T, String>) -> Result<T, String> {
-    result.map_err(|e| {
-        let lang = app.state::<SettingsState>().language_info().resolved;
-        localize_error_detail(&lang, &e)
-    })
-}
+/// N2/F46: 오류 현지화 경계는 공용 모듈(`error_i18n`)로 승격되었다.
+pub(crate) use crate::error_i18n::{localize_error_detail, localize_result};
+#[cfg(test)]
+pub(crate) use crate::error_i18n::is_hangul;
 
 /// 오류 메시지에서 `code=12029` 형태의 WinHTTP 오류 코드를 추출한다.
 fn extract_winhttp_code(message: &str) -> Option<u32> {
@@ -2350,7 +2267,7 @@ pub(crate) fn classify_ai_error(provider: &str, message: &str) -> &'static str {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ChatAttachment {
-    /// "text" | "image" | "clipboard"
+    /// "text" | "image" | "clipboard" | "office"(v0.6 F42)
     pub kind: String,
     /// 파일명 또는 "클립보드"
     pub name: String,
@@ -2362,6 +2279,10 @@ pub struct ChatAttachment {
     pub image_base64: Option<String>,
     /// 원본 로컬 파일 경로 (출처 배지 클릭 열기용, 클립보드는 None)
     pub file_path: Option<String>,
+    /// v0.6 F42: "pdf" | "docx" | "xlsx" (오피스 첨부만)
+    pub doc_type: Option<String>,
+    /// v0.6 F42: PDF 페이지 수 / XLSX 시트 수 (칩 메타 "3p" / "2시트")
+    pub page_or_sheet_count: Option<u32>,
 }
 
 /// 백그라운드 스트림 워커 입력
@@ -2382,6 +2303,10 @@ struct StreamJob {
     pet_kind: String,
     ai_settings: AiSettings,
     target: ProviderTarget,
+    /// v0.6 F43: 활성 MCP 도구 주입 + HIL 루프 진입 여부
+    include_mcp: bool,
+    /// v0.6 F43: Free 1서버·1라운드 / Pro 3서버·3라운드 판정용
+    is_pro: bool,
 }
 
 /// 첨부 목록을 엔타이틀먼트·형식·용량 기준으로 검증·정리한다. (Free 1개 E10 / Pro 3개 E23)
@@ -2407,6 +2332,23 @@ pub(crate) fn validate_attachments(
                 let clipped: String = text.chars().take(MAX_ATTACHMENT_TEXT_CHARS).collect();
                 att.text_content = Some(clipped);
                 att.image_base64 = None;
+                att.doc_type = None;
+                att.page_or_sheet_count = None;
+            }
+            // v0.6 F42: 오피스 문서 추출 텍스트 (read_attachment_file에서 이미 E23/E25 검증 — 빈 본문은 E25로 차단)
+            "office" => {
+                let doc_type = att.doc_type.take().map(|d| d.trim().to_ascii_lowercase()).unwrap_or_default();
+                if !crate::office_doc::OFFICE_EXTENSIONS.contains(&doc_type.as_str()) {
+                    return Err("E23:UNSUPPORTED_FILE_TYPE".into());
+                }
+                let text = att.text_content.take().unwrap_or_default();
+                if text.trim().is_empty() {
+                    return Err("E25:OFFICE_EXTRACT_EMPTY".into());
+                }
+                let clipped: String = text.chars().take(crate::office_doc::MAX_ATTACHMENT_CHARS).collect();
+                att.text_content = Some(clipped);
+                att.image_base64 = None;
+                att.doc_type = Some(doc_type);
             }
             "image" => {
                 let b64 = att.image_base64.take().unwrap_or_default();
@@ -2415,6 +2357,8 @@ pub(crate) fn validate_attachments(
                 }
                 att.image_base64 = Some(b64);
                 att.text_content = None;
+                att.doc_type = None;
+                att.page_or_sheet_count = None;
             }
             _ => return Err("E23:UNSUPPORTED_FILE_TYPE".into()),
         }
@@ -2444,9 +2388,10 @@ pub async fn ask_pet_ai_stream(
     ai_role: Option<String>,
     custom_prompt: Option<String>,
     attachments: Option<Vec<ChatAttachment>>,
+    include_mcp: Option<bool>,
 ) -> Result<(), String> {
     // N2: 오류 상세를 현재 UI 언어로 현지화
-    let result = ask_pet_ai_stream_impl(app.clone(), request_id, mode, prompt, include_screen, include_notes, include_knowledge, note_profile, use_clipboard, image_base64, target_title, history, ai_role, custom_prompt, attachments).await;
+    let result = ask_pet_ai_stream_impl(app.clone(), request_id, mode, prompt, include_screen, include_notes, include_knowledge, note_profile, use_clipboard, image_base64, target_title, history, ai_role, custom_prompt, attachments, include_mcp).await;
     localize_result(&app, result)
 }
 
@@ -2466,6 +2411,7 @@ async fn ask_pet_ai_stream_impl(
     ai_role: Option<String>,
     custom_prompt: Option<String>,
     attachments: Option<Vec<ChatAttachment>>,
+    include_mcp: Option<bool>,
 ) -> Result<(), String> {
     let request_id = request_id.trim().to_string();
     if request_id.is_empty() {
@@ -2529,6 +2475,8 @@ async fn ask_pet_ai_stream_impl(
         pet_kind: pet_settings.pet_kind,
         ai_settings,
         target,
+        include_mcp: include_mcp == Some(true),
+        is_pro,
     };
 
     let ctl = StreamControl {
@@ -2544,6 +2492,8 @@ async fn ask_pet_ai_stream_impl(
         if let Some(prev) = slot.take() {
             prev.cancelled.store(true, Ordering::SeqCst);
             close_request_handle(&prev.req_handle);
+            // v0.6 F43: 이전 스트림이 승인/시크릿 결정 대기 중이면 즉시 깨운다 (데드락 방지)
+            mcp::cancel_pending_wait(&prev.request_id);
         }
         *slot = Some(ActiveStreamHandle {
             request_id,
@@ -2565,6 +2515,8 @@ pub fn cancel_pet_ai(request_id: String) -> Result<bool, String> {
         Some(active) if active.request_id == request_id.trim() => {
             active.cancelled.store(true, Ordering::SeqCst);
             close_request_handle(&active.req_handle);
+            // v0.6 F43: HIL 승인/시크릿 결정 대기 중인 워커를 즉시 깨운다 (데드락 방지)
+            mcp::cancel_pending_wait(&active.request_id);
             Ok(true)
         }
         _ => Ok(false),
@@ -2602,7 +2554,17 @@ fn run_stream_worker(app: AppHandle, job: StreamJob, ctl: StreamControl) {
     let provider = job.target.provider.clone();
     let model = job.target.model.clone();
 
-    let (full_text, resolved_title, sources, result) = prepare_and_stream(&app, &job, &ctl);
+    let mut tool_calls: Vec<ToolExecutionRecord> = Vec::new();
+    let mut notice_code: Option<&'static str> = None;
+    let (full_text, resolved_title, sources, result) = prepare_and_stream(
+        &app,
+        &job,
+        &ctl,
+        ToolLoopState {
+            records: &mut tool_calls,
+            notice: &mut notice_code,
+        },
+    );
     ctl.finished.store(true, Ordering::SeqCst);
     close_request_handle(&ctl.req_handle);
 
@@ -2618,6 +2580,9 @@ fn run_stream_worker(app: AppHandle, job: StreamJob, ctl: StreamControl) {
                 "target_title": resolved_title,
                 "sources": sources,
                 "aborted": aborted,
+                // v0.6 F43: 세션 저장(ChatMessageRecord.tool_calls)용 도구 실행 기록 + E27 안내 여부
+                "tool_calls": tool_calls,
+                "notice_code": notice_code,
             }),
         );
     };
@@ -2686,7 +2651,12 @@ fn run_stream_worker(app: AppHandle, job: StreamJob, ctl: StreamControl) {
 }
 
 /// 컨텍스트(화면·노트·지식 폴더·첨부)를 수집해 프롬프트를 만들고 스트리밍을 수행한다.
-fn prepare_and_stream(app: &AppHandle, job: &StreamJob, ctl: &StreamControl) -> StreamOutcome {
+fn prepare_and_stream(
+    app: &AppHandle,
+    job: &StreamJob,
+    ctl: &StreamControl,
+    tool_state: ToolLoopState<'_>,
+) -> StreamOutcome {
     let mut sources: Vec<SourceCitation> = Vec::new();
     let mut images: Vec<String> = Vec::new();
     let mut resolved_title = job.provided_title.clone();
@@ -2714,7 +2684,7 @@ fn prepare_and_stream(app: &AppHandle, job: &StreamJob, ctl: &StreamControl) -> 
         }
     }
 
-    let system_prompt =
+    let mut system_prompt =
         build_system_prompt_with_role(&job.pet_kind, &job.mode, &job.role, &job.lang);
     let mut user_text = job.user_text.clone();
     if user_text.is_empty() && !job.attachments.is_empty() {
@@ -2740,16 +2710,27 @@ fn prepare_and_stream(app: &AppHandle, job: &StreamJob, ctl: &StreamControl) -> 
             kind: "attachment".into(),
             label: att.name.clone(),
             file_path: att.file_path.clone(),
+            page_or_sheet: None,
         });
     }
 
     // 로컬 지식 폴더 RAG (Pro, 상위 5스니펫 · 합계 4,000자)
     if job.include_knowledge && !job.ai_settings.knowledge_folders.is_empty() {
-        let hits = search_knowledge_folders(&job.ai_settings.knowledge_folders, &query_text);
+        // v0.6 F42: 오피스 문서는 knowledge_cache.json 캐시(mtime·size)로 재파싱 없이 검색
+        let office_docs =
+            crate::office_doc::office_docs_for_search(app, &job.ai_settings.knowledge_folders);
+        let hits = search_knowledge_folders_with_office(
+            &job.ai_settings.knowledge_folders,
+            &query_text,
+            &office_docs,
+        );
         if !hits.is_empty() {
             let ctx = hits
                 .iter()
-                .map(|h| format!("[{}]\n{}", h.label, h.snippet))
+                .map(|h| match h.page_or_sheet.as_deref() {
+                    Some(loc) => format!("[{} ({loc})]\n{}", h.label, h.snippet),
+                    None => format!("[{}]\n{}", h.label, h.snippet),
+                })
                 .collect::<Vec<_>>()
                 .join("\n\n");
             let prefix = if job.lang == "ko" {
@@ -2758,13 +2739,14 @@ fn prepare_and_stream(app: &AppHandle, job: &StreamJob, ctl: &StreamControl) -> 
                 "Here are relevant excerpts from the user's local knowledge folders. Use them as grounding:"
             };
             final_user_prompt = format!("{prefix}\n\n{ctx}\n\n---\n\n{final_user_prompt}");
-            let mut seen: HashSet<PathBuf> = HashSet::new();
+            let mut seen: HashSet<(PathBuf, Option<String>)> = HashSet::new();
             for h in &hits {
-                if seen.insert(h.file_path.clone()) {
+                if seen.insert((h.file_path.clone(), h.page_or_sheet.clone())) {
                     sources.push(SourceCitation {
                         kind: "knowledge_file".into(),
                         label: h.label.clone(),
                         file_path: Some(h.file_path.to_string_lossy().to_string()),
+                        page_or_sheet: h.page_or_sheet.clone(),
                     });
                 }
             }
@@ -2809,6 +2791,7 @@ fn prepare_and_stream(app: &AppHandle, job: &StreamJob, ctl: &StreamControl) -> 
                                 .map(|n| n.to_string_lossy().to_string())
                                 .unwrap_or_else(|| "Wobble_Notes.md".into()),
                             file_path: Some(note_path.to_string_lossy().to_string()),
+                            page_or_sheet: None,
                         });
                     }
                 }
@@ -2816,26 +2799,282 @@ fn prepare_and_stream(app: &AppHandle, job: &StreamJob, ctl: &StreamControl) -> 
         }
     }
 
-    let (url, headers, body) = match build_provider_request(
-        &job.target,
-        &system_prompt,
-        &job.history,
-        &final_user_prompt,
-        &images,
-        true,
-    ) {
-        Ok(v) => v,
-        Err(e) => return (String::new(), resolved_title, sources, Err(("E16".into(), e))),
+    // v0.6 F43: 활성 MCP 서버 도구를 시스템 프롬프트에 주입 (include_mcp && 활성 서버 ≥1)
+    let mcp_servers = if job.include_mcp {
+        collect_mcp_server_tools(&job.ai_settings, job.is_pro, &ctl.cancelled)
+    } else {
+        Vec::new()
     };
+    let tools_active = mcp_servers.iter().any(|s| !s.tools.is_empty());
+    if tools_active {
+        let tool_prompt = mcp::build_tool_prompt(&mcp_servers, &job.lang);
+        system_prompt = format!("{system_prompt}\n\n{tool_prompt}");
+    }
+    let max_rounds = settings::mcp_max_rounds(job.is_pro);
+    let is_remote = job.target.is_remote();
 
-    // 타임아웃 감시 스레드: 첫 토큰 30초 / 전체 120초 초과 시 핸들을 닫아 블로킹 읽기를 즉시 해제
+    let mut history = job.history.clone();
+    let mut prompt = final_user_prompt;
+    let mut round_images = images;
+    let mut full_text = String::new();
+    let mut round: u32 = 0;
+    loop {
+        if ctl.cancelled.load(Ordering::SeqCst) {
+            return (full_text, resolved_title, sources, Ok(()));
+        }
+        let (url, headers, body) = match build_provider_request(
+            &job.target,
+            &system_prompt,
+            &history,
+            &prompt,
+            &round_images,
+            true,
+        ) {
+            Ok(v) => v,
+            Err(e) => return (full_text, resolved_title, sources, Err(("E16".into(), e))),
+        };
+        let (raw, result) =
+            stream_round(app, job, ctl, &url, &headers, &body, &mut full_text, tools_active);
+        if let Err(e) = result {
+            return (full_text, resolved_title, sources, Err(e));
+        }
+        if !tools_active || ctl.cancelled.load(Ordering::SeqCst) || ctl.timed_out.load(Ordering::SeqCst) {
+            break;
+        }
+        // 태그가 없으면 일반 최종 응답으로 완료
+        let Some((_before, call)) = mcp::parse_tool_call_block(&raw) else {
+            break;
+        };
+        round += 1;
+        if round > max_rounds {
+            *tool_state.notice = Some("E27");
+            push_visible(app, job, &mut full_text, &e27_notice(&job.lang));
+            break;
+        }
+        let call_id = format!("{}_t{round}", job.request_id);
+        let server = mcp_servers.iter().find(|s| s.config.id == call.server_id);
+        let server_name = server
+            .map(|s| s.config.name.clone())
+            .unwrap_or_else(|| call.server_id.clone());
+        let arguments_json =
+            serde_json::to_string_pretty(&call.arguments).unwrap_or_else(|_| "{}".into());
+        let mut record = ToolExecutionRecord {
+            call_id: call_id.clone(),
+            server_name: server_name.clone(),
+            tool_name: call.tool.clone(),
+            arguments_preview: mcp::truncate_chars(&call.arguments.to_string(), 500),
+            status: "error".into(),
+            output_preview: None,
+        };
+        let emit_result = |status: &str, output: &str, secret: Option<&String>| {
+            let _ = app.emit_to(
+                BUBBLE_WINDOW_LABEL,
+                "ai-tool-result",
+                json!({
+                    "request_id": job.request_id,
+                    "call_id": call_id,
+                    "server_name": server_name,
+                    "tool_name": call.tool,
+                    "status": status,
+                    "output_preview": mcp::truncate_chars(output, mcp::MAX_TOOL_OUTPUT_CHARS),
+                    "secret_detected": secret.is_some(),
+                    "secret_sample": secret,
+                }),
+            );
+        };
+        let tool_known = server
+            .map(|s| s.tools.iter().any(|t| t.name == call.tool))
+            .unwrap_or(false);
+        let tool_output = match server.filter(|_| tool_known) {
+            None => {
+                // 미등록 서버/도구: 승인 요청 없이 실행하지 않고 오류 결과를 모델에 돌려준다
+                let msg = format!("Error: unknown MCP server or tool ({}/{})", call.server_id, call.tool);
+                emit_result("error", &msg, None);
+                record.output_preview = Some(msg.clone());
+                tool_state.records.push(record);
+                msg
+            }
+            Some(server) => {
+                // Human-in-the-Loop: 사용자 승인 전에는 절대 실행하지 않는다 (V37)
+                let gate = mcp::open_gate(&job.request_id, &call_id, mcp::GateKind::Approval);
+                let _ = app.emit_to(
+                    BUBBLE_WINDOW_LABEL,
+                    "ai-tool-approval-required",
+                    json!({
+                        "request_id": job.request_id,
+                        "call_id": call_id,
+                        "server_id": server.config.id,
+                        "server_name": server_name,
+                        "tool_name": call.tool,
+                        "arguments_json": arguments_json,
+                        "round": round,
+                        "max_rounds": max_rounds,
+                    }),
+                );
+                pet::apply_mood(PetMood::Idle);
+                let decision = gate.wait(&ctl.cancelled, mcp::MCP_DECISION_TIMEOUT);
+                mcp::close_gate(&gate);
+                match decision {
+                    mcp::McpGateState::Approved => {}
+                    mcp::McpGateState::Cancelled => {
+                        ctl.cancelled.store(true, Ordering::SeqCst);
+                        return (full_text, resolved_title, sources, Ok(()));
+                    }
+                    _ => {
+                        // 거절: 프로세스 미실행 + rejected 결과 + E27 안전 종료
+                        emit_result("rejected", "", None);
+                        record.status = "rejected".into();
+                        tool_state.records.push(record);
+                        *tool_state.notice = Some("E27");
+                        push_visible(app, job, &mut full_text, &e27_notice(&job.lang));
+                        break;
+                    }
+                }
+                pet::apply_mood(PetMood::Thinking);
+                match mcp::call_tool(&server.config, &call.tool, &call.arguments, &ctl.cancelled) {
+                    Err(f) => {
+                        if ctl.cancelled.load(Ordering::SeqCst) {
+                            return (full_text, resolved_title, sources, Ok(()));
+                        }
+                        // N2: 툴 오류 상세(E26)를 UI 언어로 현지화한 뒤 화면·모델에 전달
+                        let msg = localize_error_detail(&job.lang, &f.to_error());
+                        emit_result("error", &msg, None);
+                        record.output_preview = Some(mcp::truncate_chars(&msg, 2_000));
+                        tool_state.records.push(record);
+                        format!("Error: {msg}")
+                    }
+                    Ok(out) => {
+                        // 원격 LLM 재전달 전 시크릿 재검사 (V37·E24)
+                        let secret = if is_remote { mcp::scan_secret(&out.text) } else { None };
+                        let status = if out.is_error { "error" } else { "approved" };
+                        emit_result(status, &out.text, secret.as_ref());
+                        record.status = status.into();
+                        let mut text = out.text;
+                        if secret.is_some() {
+                            let gate = mcp::open_gate(&job.request_id, &call_id, mcp::GateKind::Secret);
+                            let decision = gate.wait(&ctl.cancelled, mcp::MCP_DECISION_TIMEOUT);
+                            mcp::close_gate(&gate);
+                            match decision {
+                                mcp::McpGateState::SecretDecision(d) if d == "mask" => {
+                                    text = mcp::mask_secrets(&text);
+                                }
+                                mcp::McpGateState::SecretDecision(d) if d == "raw" => {}
+                                _ => {
+                                    // "cancel"·취소: 원격 재전달 없이 중단 (부분 응답 보존)
+                                    record.output_preview = Some(mcp::truncate_chars(&mcp::mask_secrets(&text), 2_000));
+                                    tool_state.records.push(record);
+                                    ctl.cancelled.store(true, Ordering::SeqCst);
+                                    return (full_text, resolved_title, sources, Ok(()));
+                                }
+                            }
+                        }
+                        // 세션 파일(chat_sessions.json)에 남는 미리보기는 결정과 무관하게 항상 마스킹 (V26 평문 누출 방지)
+                        record.output_preview = Some(mcp::truncate_chars(&mcp::mask_secrets(&text), 2_000));
+                        tool_state.records.push(record);
+                        text
+                    }
+                }
+            }
+        };
+        // 툴 결과를 후속 라운드 컨텍스트에 추가
+        history.push(ChatTurn {
+            role: "user".into(),
+            content: prompt,
+        });
+        history.push(ChatTurn {
+            role: "assistant".into(),
+            content: raw,
+        });
+        prompt = tool_result_prompt(&job.lang, &server_name, &call.tool, &tool_output);
+        round_images = Vec::new();
+        if !full_text.trim().is_empty() && !full_text.ends_with("\n\n") {
+            push_visible(app, job, &mut full_text, "\n\n");
+        }
+    }
+    (full_text, resolved_title, sources, Ok(()))
+}
+
+/// v0.6 F43: 도구 루프 결과 수집용 출력 파라미터
+struct ToolLoopState<'a> {
+    records: &'a mut Vec<ToolExecutionRecord>,
+    notice: &'a mut Option<&'static str>,
+}
+
+/// 화면에 보이는 응답 텍스트에 문구를 덧붙이고 청크 이벤트로 내보낸다.
+fn push_visible(app: &AppHandle, job: &StreamJob, full_text: &mut String, text: &str) {
+    full_text.push_str(text);
+    let _ = app.emit_to(
+        BUBBLE_WINDOW_LABEL,
+        "ai-stream-chunk",
+        json!({ "request_id": job.request_id, "delta": text }),
+    );
+}
+
+/// E27(거절·최대 라운드 초과) 안내 문구
+fn e27_notice(lang: &str) -> String {
+    if lang == "ko" {
+        "\n\n[E27] 도구 실행이 취소되었거나 이번 응답의 최대 도구 호출 횟수에 도달했습니다.".into()
+    } else {
+        "\n\n[E27] Tool execution was declined or reached the maximum tool call rounds for this turn.".into()
+    }
+}
+
+/// 도구 실행 결과를 다음 라운드 사용자 메시지로 만든다.
+fn tool_result_prompt(lang: &str, server_name: &str, tool: &str, output: &str) -> String {
+    if lang == "ko" {
+        format!(
+            "[도구 결과: {server_name} / {tool}]\n```\n{output}\n```\n위 도구 결과를 근거로 원래 질문에 답하세요. 추가 도구가 꼭 필요할 때만 다시 호출하세요."
+        )
+    } else {
+        format!(
+            "[Tool result: {server_name} / {tool}]\n```\n{output}\n```\nUse this tool result to answer the original question. Call another tool only if truly necessary."
+        )
+    }
+}
+
+/// 활성 MCP 서버(Free 1 / Pro 3)의 도구 목록을 수집한다. (연결 실패 서버는 건너뜀)
+fn collect_mcp_server_tools(ai: &AiSettings, is_pro: bool, cancel: &AtomicBool) -> Vec<mcp::ServerTools> {
+    ai.mcp_servers
+        .iter()
+        .filter(|s| s.enabled)
+        .take(settings::mcp_server_limit(is_pro))
+        // 취소된 뒤에는 남은 서버를 띄우지 않는다
+        .filter(|_| !cancel.load(Ordering::SeqCst))
+        .filter_map(|cfg| {
+            mcp::list_tools(cfg, Some(cancel)).ok().map(|tools| mcp::ServerTools {
+                config: cfg.clone(),
+                tools,
+            })
+        })
+        .collect()
+}
+
+/// 스트리밍 1라운드를 수행한다. (타임아웃 감시 + 도구 태그 이후 텍스트는 화면에 내보내지 않음)
+/// 반환: (라운드 원문 전체, 결과)
+#[allow(clippy::too_many_arguments)]
+fn stream_round(
+    app: &AppHandle,
+    job: &StreamJob,
+    ctl: &StreamControl,
+    url: &str,
+    headers: &[String],
+    body: &str,
+    full_text: &mut String,
+    filter_tool: bool,
+) -> (String, Result<(), (String, String)>) {
+    ctl.first_token.store(false, Ordering::SeqCst);
+    let round_done = Arc::new(AtomicBool::new(false));
+    // 타임아웃 감시 스레드: 첫 토큰 30초 / 전체 120초 초과 시 핸들을 닫아 블로킹 읽기를 즉시 해제 (라운드별)
     {
         let watch = ctl.clone();
+        let done = round_done.clone();
         let started = Instant::now();
         std::thread::spawn(move || {
             loop {
                 std::thread::sleep(Duration::from_millis(100));
-                if watch.finished.load(Ordering::SeqCst) || watch.cancelled.load(Ordering::SeqCst)
+                if done.load(Ordering::SeqCst)
+                    || watch.finished.load(Ordering::SeqCst)
+                    || watch.cancelled.load(Ordering::SeqCst)
                 {
                     break;
                 }
@@ -2851,41 +3090,46 @@ fn prepare_and_stream(app: &AppHandle, job: &StreamJob, ctl: &StreamControl) -> 
         });
     }
 
-    let mut full_text = String::new();
+    let mut raw = String::new();
+    let mut emitted = 0usize;
     let mut stream_error: Option<(String, String)> = None;
     let mut decoder = LineDecoder::default();
     let provider = job.target.provider.clone();
-    let request_id = job.request_id.clone();
 
-    let handle_line =
-        |line: &str, full_text: &mut String, stream_error: &mut Option<(String, String)>| -> bool {
-            for ev in parse_stream_line(&provider, line) {
-                match ev {
-                    StreamEvent::Delta(delta) => {
-                        if !delta.trim().is_empty() {
-                            ctl.first_token.store(true, Ordering::SeqCst);
-                        }
-                        full_text.push_str(&delta);
-                        let _ = app.emit_to(
-                            BUBBLE_WINDOW_LABEL,
-                            "ai-stream-chunk",
-                            json!({ "request_id": request_id, "delta": delta }),
-                        );
+    let handle_line = |line: &str,
+                           raw: &mut String,
+                           emitted: &mut usize,
+                           full_text: &mut String,
+                           stream_error: &mut Option<(String, String)>|
+     -> bool {
+        for ev in parse_stream_line(&provider, line) {
+            match ev {
+                StreamEvent::Delta(delta) => {
+                    if !delta.trim().is_empty() {
+                        ctl.first_token.store(true, Ordering::SeqCst);
                     }
-                    StreamEvent::Done => return false,
-                    StreamEvent::Error { code, message } => {
-                        *stream_error = Some((code, message));
-                        return false;
+                    raw.push_str(&delta);
+                    let safe = if filter_tool { mcp::safe_emit_len(raw) } else { raw.len() };
+                    if safe > *emitted {
+                        let piece = raw[*emitted..safe].to_string();
+                        *emitted = safe;
+                        push_visible(app, job, full_text, &piece);
                     }
                 }
+                StreamEvent::Done => return false,
+                StreamEvent::Error { code, message } => {
+                    *stream_error = Some((code, message));
+                    return false;
+                }
             }
-            true
-        };
+        }
+        true
+    };
 
     let header_refs: Vec<&str> = headers.iter().map(String::as_str).collect();
-    let net_result = http_post_stream(&url, &header_refs, &body, ctl, &mut |bytes: &[u8]| {
+    let net_result = http_post_stream(url, &header_refs, body, ctl, &mut |bytes: &[u8]| {
         for line in decoder.push(bytes) {
-            if !handle_line(&line, &mut full_text, &mut stream_error) {
+            if !handle_line(&line, &mut raw, &mut emitted, full_text, &mut stream_error) {
                 return false;
             }
         }
@@ -2893,8 +3137,15 @@ fn prepare_and_stream(app: &AppHandle, job: &StreamJob, ctl: &StreamControl) -> 
     });
     if stream_error.is_none() && net_result.is_ok() {
         if let Some(rest) = decoder.finish() {
-            handle_line(&rest, &mut full_text, &mut stream_error);
+            handle_line(&rest, &mut raw, &mut emitted, full_text, &mut stream_error);
         }
+    }
+    round_done.store(true, Ordering::SeqCst);
+    close_request_handle(&ctl.req_handle);
+    // 도구 태그가 없으면 보류해 둔 꼬리(태그 접두사 후보)를 마저 내보낸다
+    if filter_tool && !raw.contains(mcp::TOOL_CALL_OPEN) && emitted < raw.len() {
+        let piece = raw[emitted..].to_string();
+        push_visible(app, job, full_text, &piece);
     }
 
     let result = if let Some(err) = stream_error {
@@ -2902,7 +3153,7 @@ fn prepare_and_stream(app: &AppHandle, job: &StreamJob, ctl: &StreamControl) -> 
     } else {
         net_result.map_err(|e| ("E16".to_string(), e))
     };
-    (full_text, resolved_title, sources, result)
+    (raw, result)
 }
 
 /// WinHTTP로 POST 후 응답 본문을 청크 단위로 콜백에 전달한다. (콜백이 false를 반환하면 중단)
@@ -3103,13 +3354,13 @@ pub(crate) const IMAGE_EXTENSIONS: [&str; 5] = ["png", "jpg", "jpeg", "webp", "g
 const MAX_TEXT_FILE_BYTES: u64 = 512 * 1024;
 const MAX_IMAGE_FILE_BYTES: u64 = 10 * 1024 * 1024;
 const MAX_ATTACHMENT_TEXT_CHARS: usize = 12_000;
-const MAX_FILES_PER_FOLDER: usize = 300;
-const MAX_FOLDER_DEPTH: usize = 16;
+pub(crate) const MAX_FILES_PER_FOLDER: usize = 300;
+pub(crate) const MAX_FOLDER_DEPTH: usize = 16;
 const MAX_RAG_SNIPPETS: usize = 5;
 const MAX_RAG_TOTAL_CHARS: usize = 4_000;
 const RAG_CHUNK_CHARS: usize = 800;
 const MAX_RAG_CANDIDATES: usize = 5_000;
-const SKIPPED_DIRS: [&str; 4] = [".git", "node_modules", "target", "dist"];
+pub(crate) const SKIPPED_DIRS: [&str; 4] = [".git", "node_modules", "target", "dist"];
 
 /// 사용자가 직접 첨부한 파일 경로 허용 목록 (출처 배지 클릭 열기용, 앱 실행 중에만 유지)
 static ATTACHMENT_ALLOWLIST: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
@@ -3214,11 +3465,23 @@ pub(crate) struct KnowledgeHit {
     pub label: String,
     pub snippet: String,
     pub score: f64,
+    /// v0.6 F42: 오피스 문서 위치 (예: "p.2", "Sheet1") → SourceCitation.page_or_sheet
+    pub page_or_sheet: Option<String>,
 }
 
 /// 등록된 지식 폴더에서 질의와 관련된 상위 5개 스니펫(합계 4,000자)을 BM25로 검색한다.
 /// 존재하지 않는 폴더는 크래시 없이 건너뛴다. (US20-4)
+#[cfg(test)]
 pub(crate) fn search_knowledge_folders(folders: &[String], query: &str) -> Vec<KnowledgeHit> {
+    search_knowledge_folders_with_office(folders, query, &[])
+}
+
+/// 텍스트 파일 + 캐시된 오피스 문서(페이지/시트 섹션)를 함께 BM25로 검색한다. (v0.6 F42)
+pub(crate) fn search_knowledge_folders_with_office(
+    folders: &[String],
+    query: &str,
+    office_docs: &[crate::office_doc::OfficeDocText],
+) -> Vec<KnowledgeHit> {
     let tokens = tokenize_query(query);
     if tokens.is_empty() {
         return Vec::new();
@@ -3228,6 +3491,7 @@ pub(crate) fn search_knowledge_folders(folders: &[String], query: &str) -> Vec<K
         text: String,
         tf: Vec<usize>,
         dl: f64,
+        location: Option<String>,
     }
     let mut files: Vec<PathBuf> = Vec::new();
     let mut candidates: Vec<Candidate> = Vec::new();
@@ -3278,6 +3542,44 @@ pub(crate) fn search_knowledge_folders(folders: &[String], query: &str) -> Vec<K
                         text: chunk,
                         tf,
                         dl,
+                        location: None,
+                    });
+                }
+            }
+        }
+    }
+    // v0.6 F42: 오피스 문서는 페이지/시트 섹션 단위로 청크해 위치를 보존한다
+    for (path, sections) in office_docs {
+        let name_lc = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        let file_idx = files.len();
+        files.push(path.clone());
+        for section in sections {
+            for chunk in chunk_text(&section.text) {
+                total_chunks += 1;
+                let dl = chunk.split_whitespace().count().max(1) as f64;
+                total_len += dl;
+                let lower = chunk.to_lowercase();
+                let tf: Vec<usize> = tokens
+                    .iter()
+                    .map(|t| {
+                        lower.matches(t.as_str()).count() + usize::from(name_lc.contains(t.as_str()))
+                    })
+                    .collect();
+                for (i, c) in tf.iter().enumerate() {
+                    if *c > 0 {
+                        df[i] += 1;
+                    }
+                }
+                if tf.iter().any(|c| *c > 0) && candidates.len() < MAX_RAG_CANDIDATES {
+                    candidates.push(Candidate {
+                        file_idx,
+                        text: chunk,
+                        tf,
+                        dl,
+                        location: Some(section.location.clone()).filter(|l| !l.is_empty()),
                     });
                 }
             }
@@ -3330,6 +3632,7 @@ pub(crate) fn search_knowledge_folders(folders: &[String], query: &str) -> Vec<K
             label,
             snippet,
             score,
+            page_or_sheet: c.location,
         });
     }
     hits
@@ -3354,6 +3657,23 @@ pub(crate) fn read_attachment_from_path(path: &Path) -> Result<ChatAttachment, S
         .len();
     let file_path = Some(path.to_string_lossy().to_string());
 
+    // v0.6 F42: 오피스 3종 (형식·매크로·10MB 초과 E23 / 추출 실패 E25)
+    if crate::office_doc::OFFICE_EXTENSIONS.contains(&ext.as_str())
+        || crate::office_doc::MACRO_EXTENSIONS.contains(&ext.as_str())
+    {
+        let doc = crate::office_doc::extract_from_path(path, crate::office_doc::MAX_ATTACHMENT_CHARS)?;
+        return Ok(ChatAttachment {
+            kind: "office".into(),
+            name,
+            size_bytes: size,
+            text_content: Some(doc.joined_text().chars().take(crate::office_doc::MAX_ATTACHMENT_CHARS).collect()),
+            image_base64: None,
+            file_path,
+            doc_type: Some(doc.doc_type),
+            page_or_sheet_count: doc.page_or_sheet_count,
+        });
+    }
+
     if TEXT_EXTENSIONS.contains(&ext.as_str()) {
         if size > MAX_TEXT_FILE_BYTES {
             return Err("E23:FILE_TOO_LARGE".into());
@@ -3375,6 +3695,8 @@ pub(crate) fn read_attachment_from_path(path: &Path) -> Result<ChatAttachment, S
             text_content: Some(text),
             image_base64: None,
             file_path,
+            doc_type: None,
+            page_or_sheet_count: None,
         });
     }
     if IMAGE_EXTENSIONS.contains(&ext.as_str()) {
@@ -3398,6 +3720,8 @@ pub(crate) fn read_attachment_from_path(path: &Path) -> Result<ChatAttachment, S
                 crate::preset::base64_encode(&bytes)
             )),
             file_path,
+            doc_type: None,
+            page_or_sheet_count: None,
         });
     }
     Err("E23:UNSUPPORTED_FILE_TYPE".into())
@@ -3471,12 +3795,16 @@ pub(crate) fn resolve_allowed_source(
             return Err(ERR.into());
         }
     }
-    // 실행 가능 파일(.exe/.bat/.lnk/.url 등)이 OS 기본 앱으로 실행되지 않도록 텍스트·이미지 확장자만 허용 (V32)
+    // 실행 가능 파일(.exe/.bat/.lnk/.url 등)이 OS 기본 앱으로 실행되지 않도록 텍스트·이미지·오피스 3종 확장자만 허용 (V32·V36)
     let ext_ok = |p: &Path| {
         p.extension()
             .and_then(|e| e.to_str())
             .map(|e| e.to_ascii_lowercase())
-            .map(|e| TEXT_EXTENSIONS.contains(&e.as_str()) || IMAGE_EXTENSIONS.contains(&e.as_str()))
+            .map(|e| {
+                TEXT_EXTENSIONS.contains(&e.as_str())
+                    || IMAGE_EXTENSIONS.contains(&e.as_str())
+                    || crate::office_doc::OFFICE_EXTENSIONS.contains(&e.as_str())
+            })
             .unwrap_or(false)
     };
     if !ext_ok(candidate) {
@@ -4158,5 +4486,85 @@ mod tests {
         close_request_handle(&h);
         close_request_handle(&h);
         assert_eq!(h.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn office_attachment_read_validate_and_open_source_v36() {
+        use crate::office_doc::tests::{docx_bytes, pdf_bytes, temp_dir, xlsx_bytes};
+        let dir = temp_dir("ai_attach");
+        let pdf = dir.join("spec.pdf");
+        fs::write(&pdf, pdf_bytes(&["Spec page one", "Spec page two", "Spec page three"])).unwrap();
+        let att = read_attachment_from_path(&pdf).unwrap();
+        assert_eq!(att.kind, "office");
+        assert_eq!(att.doc_type.as_deref(), Some("pdf"));
+        assert_eq!(att.page_or_sheet_count, Some(3));
+        assert!(att.text_content.as_ref().unwrap().contains("[p.2]"));
+        let xlsx = dir.join("budget.xlsx");
+        fs::write(&xlsx, xlsx_bytes(&[("Sheet1", r#"<row r="1"><c r="A1" t="s"><v>0</v></c></row>"#), ("Q2", r#"<row r="1"><c r="A1"><v>7</v></c></row>"#)])).unwrap();
+        assert_eq!(read_attachment_from_path(&xlsx).unwrap().page_or_sheet_count, Some(2));
+        // 빈 문서 E25 / 매크로 E23 1:1 분리
+        let empty = dir.join("empty.docx");
+        fs::write(&empty, docx_bytes("")).unwrap();
+        assert_eq!(read_attachment_from_path(&empty).unwrap_err(), "E25:OFFICE_EXTRACT_EMPTY");
+        let macro_file = dir.join("calc.xlsm");
+        fs::write(&macro_file, b"PK").unwrap();
+        assert_eq!(read_attachment_from_path(&macro_file).unwrap_err(), "E23:UNSUPPORTED_FILE_TYPE");
+
+        // validate_attachments: office 분기 (E23 오차단 방지), 빈 본문 E25, 미지원 doc_type E23
+        let ok = validate_attachments(vec![att.clone()], false).unwrap();
+        assert_eq!(ok[0].kind, "office");
+        assert_eq!(ok[0].doc_type.as_deref(), Some("pdf"));
+        let long = ChatAttachment { kind: "office".into(), doc_type: Some("DOCX".into()), text_content: Some("x".repeat(20_000)), ..Default::default() };
+        assert_eq!(validate_attachments(vec![long], true).unwrap()[0].text_content.as_ref().unwrap().chars().count(), 12_000);
+        let blank = ChatAttachment { kind: "office".into(), doc_type: Some("pdf".into()), text_content: Some("  ".into()), ..Default::default() };
+        assert_eq!(validate_attachments(vec![blank], true).unwrap_err(), "E25:OFFICE_EXTRACT_EMPTY");
+        let wrong = ChatAttachment { kind: "office".into(), doc_type: Some("docm".into()), text_content: Some("x".into()), ..Default::default() };
+        assert_eq!(validate_attachments(vec![wrong], true).unwrap_err(), "E23:UNSUPPORTED_FILE_TYPE");
+        assert_eq!(validate_attachments(vec![att.clone(), att], false).unwrap_err(), "E10:PRO_REQUIRED");
+
+        // open_local_source: 오피스 3종 허용 + P9~P11 유지
+        let kb = dir.join("kb");
+        fs::create_dir_all(&kb).unwrap();
+        for name in ["a.pdf", "b.docx", "c.xlsx", "d.docm", "e.exe"] {
+            fs::write(kb.join(name), b"x").unwrap();
+        }
+        let roots = vec![kb.clone()];
+        for name in ["a.pdf", "b.docx", "c.xlsx"] {
+            assert!(resolve_allowed_source(&kb.join(name).to_string_lossy(), &roots, &[], &[]).is_ok(), "{name}");
+        }
+        for name in ["d.docm", "e.exe"] {
+            assert_eq!(resolve_allowed_source(&kb.join(name).to_string_lossy(), &roots, &[], &[]).unwrap_err(), "E23:PATH_NOT_ALLOWED");
+        }
+        assert!(resolve_allowed_source(r"\\attacker\share\a.pdf", &roots, &[], &[]).is_err());
+        assert!(resolve_allowed_source(r"\\?\C:\a.pdf", &roots, &[], &[]).is_err());
+        let outside = dir.join("outside.pdf");
+        fs::write(&outside, b"x").unwrap();
+        let traversal = kb.join("..").join("outside.pdf");
+        assert!(resolve_allowed_source(&traversal.to_string_lossy(), &roots, &[], &[]).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn knowledge_search_cites_office_page_or_sheet_v36() {
+        use crate::office_doc::CachedDocSection;
+        let docs = vec![
+            (
+                PathBuf::from(r"C:\kb\spec.pdf"),
+                vec![
+                    CachedDocSection { location: "p.1".into(), text: "introduction overview".into() },
+                    CachedDocSection { location: "p.2".into(), text: "timeout criteria is 30 seconds".into() },
+                ],
+            ),
+            (
+                PathBuf::from(r"C:\kb\budget.xlsx"),
+                vec![CachedDocSection { location: "Sheet1".into(), text: "budget q2\t1200".into() }],
+            ),
+        ];
+        let hits = search_knowledge_folders_with_office(&[], "timeout criteria", &docs);
+        assert_eq!(hits[0].label, "spec.pdf");
+        assert_eq!(hits[0].page_or_sheet.as_deref(), Some("p.2"));
+        let hits = search_knowledge_folders_with_office(&[], "budget", &docs);
+        assert_eq!(hits[0].page_or_sheet.as_deref(), Some("Sheet1"));
+        assert!(search_knowledge_folders_with_office(&[], "zzqq", &docs).is_empty());
     }
 }

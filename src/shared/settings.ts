@@ -160,6 +160,105 @@ export interface ProviderConfigUpdateInput {
   base_url: string;
 }
 
+/** 로컬 MCP 환경변수 UI 조회 뷰 (V26 마스킹) */
+export interface McpEnvVarView {
+  key: string;
+  is_secret: boolean;
+  value_display: string;
+  has_value: boolean;
+}
+
+/** 로컬 MCP 환경변수 저장/테스트 입력 DTO */
+export interface McpEnvVarInput {
+  key: string;
+  is_secret: boolean;
+  value_update?: string | null;
+  clear_value?: boolean;
+}
+
+/** 로컬 MCP(stdio) 서버 설정 UI 조회 뷰 */
+export interface McpServerConfigView {
+  id: string;
+  name: string;
+  enabled: boolean;
+  command: string;
+  args: string[];
+  cwd?: string | null;
+  env: McpEnvVarView[];
+}
+
+/** 로컬 MCP(stdio) 서버 설정 저장/테스트 입력 DTO */
+export interface McpServerConfigInput {
+  id: string;
+  name: string;
+  enabled: boolean;
+  command: string;
+  args: string[];
+  cwd?: string | null;
+  env: McpEnvVarInput[];
+}
+
+/** 비침습 음성 입력(STT) 제공자 */
+export type SttProvider = "active_openai" | "local_whisper" | "custom_endpoint";
+
+/** 비침습 음성(STT/TTS) 설정 UI 조회 뷰 */
+export interface VoiceSettingsView {
+  stt_enabled: boolean;
+  stt_provider: SttProvider | string;
+  stt_base_url: string;
+  stt_model: string;
+  stt_lang: "auto" | "ko" | "en" | string;
+  stt_auto_send: boolean;
+  has_stt_api_key: boolean;
+  stt_api_key_masked: string;
+  voice_shortcut: string;
+  tts_enabled: boolean;
+  tts_auto_read: boolean;
+  tts_voice: string;
+  tts_rate: number;
+}
+
+/** 비침습 음성(STT/TTS) 설정 수정 입력 DTO */
+export interface VoiceSettingsUpdateInput {
+  stt_enabled: boolean;
+  stt_provider: SttProvider | string;
+  stt_base_url: string;
+  stt_model: string;
+  stt_lang: "auto" | "ko" | "en" | string;
+  stt_auto_send: boolean;
+  stt_api_key_update?: string | null;
+  clear_stt_api_key?: boolean;
+  voice_shortcut: string;
+  tts_enabled: boolean;
+  tts_auto_read: boolean;
+  tts_voice: string;
+  tts_rate: number;
+}
+
+/** 다단계 AX 워크플로우 단계 유형 (F45) */
+export type AxWorkflowStepKind =
+  | "ai_prompt"
+  | "extract_todos"
+  | "save_note"
+  | "send_webhook"
+  | "copy_clipboard";
+
+/** 다단계 AX 워크플로우 단일 단계 (F45) */
+export interface AxWorkflowStep {
+  kind: AxWorkflowStepKind | string;
+  label: string;
+  prompt_template?: string | null;
+  note_profile?: string | null;
+}
+
+/** 다단계 AX 워크플로우 정의 (F45, 2~3단계) */
+export interface AxWorkflow {
+  id: string;
+  name: string;
+  description: string;
+  steps: AxWorkflowStep[];
+}
+
 /** UI 반환 및 ai-settings-changed 이벤트 전용 AI 설정 뷰 (평문 키 완전 차단) */
 export interface AiSettingsView {
   provider: AiProvider;
@@ -177,6 +276,9 @@ export interface AiSettingsView {
   save_chat_history: boolean;
   ai_role: AiRole | string;
   custom_skills: CustomSkill[];
+  mcp_servers?: McpServerConfigView[];
+  voice?: VoiceSettingsView;
+  ax_workflows?: AxWorkflow[];
 }
 
 /** save_ai_settings / test_ai_connection / list_ai_models 입력 DTO */
@@ -195,16 +297,30 @@ export interface AiSettingsUpdateInput {
   save_chat_history: boolean;
   ai_role: AiRole | string;
   custom_skills: CustomSkill[];
+  mcp_servers?: McpServerConfigInput[];
+  voice?: VoiceSettingsUpdateInput;
+  ax_workflows?: AxWorkflow[];
 }
 
-/** 참고 출처 배지 (F39) */
+/** 참고 출처 배지 (F39, F42 page_or_sheet) */
 export interface SourceCitation {
   kind: "note" | "knowledge_file" | "attachment";
   label: string;
   file_path?: string | null;
+  page_or_sheet?: string | null;
 }
 
-/** 영구 대화 메시지 레코드 (F40) */
+/** MCP 툴 실행 기록 (F43) */
+export interface ToolExecutionRecord {
+  call_id: string;
+  server_name: string;
+  tool_name: string;
+  arguments_preview: string;
+  status: "approved" | "rejected" | "error";
+  output_preview?: string | null;
+}
+
+/** 영구 대화 메시지 레코드 (F40, F43, F45) */
 export interface ChatMessageRecord {
   id: string;
   role: "user" | "assistant";
@@ -217,6 +333,8 @@ export interface ChatMessageRecord {
   aborted?: boolean;
   sources?: SourceCitation[];
   attachment_names?: string[];
+  tool_calls?: ToolExecutionRecord[];
+  workflow_name?: string | null;
 }
 
 /** 영구 대화 세션 (F40) */
@@ -239,12 +357,55 @@ export interface ChatSessionsStore {
 
 /** 말풍선 첨부 항목 (ask_pet_ai_stream 입력 및 read_attachment_file 반환 공통) */
 export interface ChatAttachment {
-  kind: "text" | "image" | "clipboard";
+  kind: "text" | "image" | "clipboard" | "office";
   name: string;
   size_bytes: number;
   text_content?: string | null;
   image_base64?: string | null;
   file_path?: string | null;
+  doc_type?: "pdf" | "docx" | "xlsx" | null;
+  page_or_sheet_count?: number | null;
+}
+
+/** 지식 폴더 색인 요약 (F42) */
+export interface KnowledgeIndexSummary {
+  total_files: number;
+  office_files: number;
+  skipped_no_text_files: number;
+  skipped_other_files: number;
+  updated_at: number;
+}
+
+/** MCP 진단 유형 (F43) */
+export type McpDiagnosisKind =
+  | "ok"
+  | "command_not_found"
+  | "spawn_failed"
+  | "timeout"
+  | "protocol_error"
+  | "unknown";
+
+/** MCP 툴 정보 (F43) */
+export interface McpToolInfo {
+  name: string;
+  description: string;
+}
+
+/** MCP 서버 연결 테스트 결과 (F43) */
+export interface McpServerTestResult {
+  ok: boolean;
+  diagnosis_kind: McpDiagnosisKind;
+  hint_key: string;
+  detail: string;
+  tools: McpToolInfo[];
+  latency_ms: number;
+}
+
+/** STT 전사 결과 (F44) */
+export interface VoiceTranscribeResult {
+  text: string;
+  provider: SttProvider | string;
+  latency_ms: number;
 }
 
 /** 연결 테스트 원인별 진단 결과 (F38) */
@@ -328,6 +489,7 @@ export interface AskPetAiStreamParams {
   aiRole?: AiRole | string;
   customPrompt?: string;
   attachments?: ChatAttachment[];
+  includeMcp?: boolean;
 }
 
 /** AI 스트리밍 청크 이벤트 페이로드 */
@@ -345,14 +507,47 @@ export interface AiStreamDonePayload {
   target_title: string | null;
   sources: SourceCitation[];
   aborted: boolean;
+  tool_calls?: ToolExecutionRecord[];
+  /** F43: 도구 거절·최대 라운드 초과 시 "E27" (응답 끝에 `[E27] ...` 안내 문구가 함께 붙음) */
+  notice_code?: "E27" | null;
 }
 
 /** AI 스트리밍 오류 이벤트 페이로드 */
 export interface AiStreamErrorPayload {
   request_id: string;
-  code: "E14" | "E15" | "E16" | "E18" | "E20" | "E21" | "E23" | string;
+  code: "E14" | "E15" | "E16" | "E18" | "E20" | "E21" | "E23" | "E25" | "E26" | "E27" | "E28" | "E29" | string;
   message: string;
   diagnosis_kind: DiagnosisKind | null;
+}
+
+/** F43 HIL MCP 툴 승인 요청 이벤트 페이로드 */
+export interface AiToolApprovalRequiredPayload {
+  request_id: string;
+  call_id: string;
+  server_id: string;
+  server_name: string;
+  tool_name: string;
+  arguments_json: string;
+  round: number;
+  max_rounds: number;
+}
+
+/** F43 MCP 툴 실행 결과 이벤트 페이로드 */
+export interface AiToolResultPayload {
+  request_id: string;
+  call_id: string;
+  server_name: string;
+  tool_name: string;
+  status: "approved" | "rejected" | "error";
+  output_preview: string;
+  secret_detected: boolean;
+  secret_sample?: string | null;
+}
+
+/** F44 Pro 전역 음성 단축키 이벤트 페이로드 */
+export interface QuickVoiceInputPayload {
+  id: number;
+  created_at_ms: number;
 }
 
 /** 전역 클립보드 AX 이벤트 페이로드 */
@@ -506,6 +701,7 @@ export function askpetaistream(params: AskPetAiStreamParams): Promise<void> {
     aiRole: params.aiRole,
     customPrompt: params.customPrompt,
     attachments: params.attachments,
+    includeMcp: params.includeMcp,
   });
 }
 
@@ -543,6 +739,72 @@ export function openlocalsource(path: string): Promise<void> {
 /** N3: 리스너 등록 전에 발생해 아직 소비되지 않은 클립보드 AX 페이로드를 1회 꺼낸다 */
 export function takependingquickclipboardax(): Promise<QuickClipboardAxPayload | null> {
   return invoke("take_pending_quick_clipboard_ax");
+}
+
+/** F42: 지식 폴더 텍스트+오피스 재색인 및 캐시 갱신 */
+export function reindexknowledgefolders(): Promise<KnowledgeIndexSummary> {
+  return invoke("reindex_knowledge_folders");
+}
+
+/** F42: 현재 지식 폴더 색인 요약 조회 */
+export function getknowledgeindexsummary(): Promise<KnowledgeIndexSummary> {
+  return invoke("get_knowledge_index_summary");
+}
+
+/** F43: 로컬 MCP(stdio) 서버 연결 및 툴 목록 테스트 */
+export function testmcpserver(server: McpServerConfigInput): Promise<McpServerTestResult> {
+  return invoke("test_mcp_server", { server });
+}
+
+/** F43: 앱 재시작 없이 로컬 MCP 자식 프로세스 강제 정리 후 재연결 */
+export function restartmcpserver(serverId: string): Promise<McpServerTestResult> {
+  return invoke("restart_mcp_server", { serverId });
+}
+
+/** F43: HIL 툴 실행 승인/거절 응답 전달 */
+export function respondmcptoolapproval(
+  requestId: string,
+  callId: string,
+  approved: boolean,
+): Promise<boolean> {
+  return invoke("respond_mcp_tool_approval", { requestId, callId, approved });
+}
+
+/** F43: MCP 툴 출력 시크릿 감지 시 사용자 결정("mask" | "raw" | "cancel") 전달 */
+export function respondmcptoolsecretdecision(
+  requestId: string,
+  callId: string,
+  decision: "mask" | "raw" | "cancel",
+): Promise<boolean> {
+  return invoke("respond_mcp_tool_secret_decision", { requestId, callId, decision });
+}
+
+/** F44: 녹음 오디오(Base64 WAV/WebM)를 로컬 Whisper/BYOK STT로 전사 */
+export function transcribevoiceaudio(params: {
+  audioBase64: string;
+  mimeType: string;
+  durationSecs: number;
+}): Promise<VoiceTranscribeResult> {
+  return invoke("transcribe_voice_audio", params);
+}
+
+/** F45: 단일 대화 세션을 Markdown(.md) 또는 JSON(.json)으로 원자적 내보내기 */
+export function exportchatsession(
+  sessionId: string,
+  format: "md" | "json",
+  targetPath: string,
+): Promise<void> {
+  return invoke("export_chat_session", { sessionId, format, targetPath });
+}
+
+/** F45: 전체 대화 세션 JSON 일괄 백업 (Pro 전용) */
+export function exportallchatsessions(targetPath: string): Promise<void> {
+  return invoke("export_all_chat_sessions", { targetPath });
+}
+
+/** F44: 리스너 등록 전에 발생한 전역 음성 단축키 페이로드를 1회 꺼낸다 */
+export function takependingquickvoiceinput(): Promise<QuickVoiceInputPayload | null> {
+  return invoke("take_pending_quick_voice_input");
 }
 
 /** 저장된 다중 대화 세션 목록 조회 */

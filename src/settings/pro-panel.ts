@@ -15,18 +15,22 @@ import {
   getappicon,
   getappversion,
   getentitlement,
+  getknowledgeindexsummary,
   getlanguage,
   getpetsettings,
   getthirdpartynotices,
   getusagestats,
   listaimodels,
   listchatsessions,
+  reindexknowledgefolders,
+  restartmcpserver,
   saveaisettings,
   savepetsettings,
   setappicon,
   setlanguage,
   starttrial,
   testaiconnection,
+  testmcpserver,
   testwebhook,
   type AiConnectionDiagnosis,
   type AiModelOption,
@@ -35,14 +39,25 @@ import {
   type AiSettingsUpdateInput,
   type AiSettingsView,
   type AppIcon,
+  type AxWorkflow,
+  type AxWorkflowStep,
+  type AxWorkflowStepKind,
   type CustomSkill,
   type EntitlementInfo,
+  type KnowledgeIndexSummary,
   type LanguageInfo,
   type LanguageSetting,
+  type McpEnvVarInput,
+  type McpServerConfigInput,
+  type McpServerConfigView,
+  type McpServerTestResult,
   type ProviderConfigUpdateInput,
   type ProviderConfigView,
   type QuickClipboardAction,
+  type SttProvider,
   type UsageStats,
+  type VoiceSettingsUpdateInput,
+  type VoiceSettingsView,
 } from "../shared/settings";
 
 /** Polar.sh 상용 결제 체크아웃 URL (출시 전 실제 상품 URL로 교체, 저장소 밖 상용 배포 문서 참고) */
@@ -131,6 +146,43 @@ export function initpropanel(options: ProPanelOptions): ProPanelController {
   const aiknowledgecount = document.getElementById("ai-knowledge-count") as HTMLElement;
   const aiknowledgelist = document.getElementById("ai-knowledge-list") as HTMLElement;
   const aiknowledgeaddbtn = document.getElementById("ai-knowledge-add-btn") as HTMLButtonElement;
+  const indexpilltotal = document.getElementById("index-pill-total") as HTMLElement;
+  const indexpilloffice = document.getElementById("index-pill-office") as HTMLElement;
+  const indexpillskipped = document.getElementById("index-pill-skipped") as HTMLElement;
+  const indexupdatedel = document.getElementById("ai-knowledge-index-updated") as HTMLElement;
+  const indexreindexbtn = document.getElementById("ai-knowledge-reindex-btn") as HTMLButtonElement;
+
+  const aimcpcountel = document.getElementById("ai-mcp-count") as HTMLElement;
+  const aimcplistel = document.getElementById("ai-mcp-list") as HTMLElement;
+  const aimcpaddbtn = document.getElementById("ai-mcp-add-btn") as HTMLButtonElement;
+  const aimcpsavebtn = document.getElementById("ai-mcp-save-btn") as HTMLButtonElement;
+
+  const voicesttenabled = document.getElementById("voice-stt-enabled") as HTMLInputElement;
+  const voicesttproviderinputs = document.querySelectorAll<HTMLInputElement>('input[name="voice_stt_provider"]');
+  const voicestturlrow = document.getElementById("voice-stt-url-row") as HTMLElement;
+  const voicestturlinput = document.getElementById("voice-stt-url") as HTMLInputElement;
+  const voicesttmodelinput = document.getElementById("voice-stt-model") as HTMLInputElement;
+  const voicesttlanginputs = document.querySelectorAll<HTMLInputElement>('input[name="voice_stt_lang"]');
+  const voicesttkeyrow = document.getElementById("voice-stt-key-row") as HTMLElement;
+  const voicesttdpapibadge = document.getElementById("voice-stt-dpapi-badge") as HTMLElement;
+  const voicesttapikeyinput = document.getElementById("voice-stt-api-key") as HTMLInputElement;
+  const voicesttkeytoggle = document.getElementById("voice-stt-key-toggle") as HTMLButtonElement;
+  const voicesttkeyclear = document.getElementById("voice-stt-key-clear") as HTMLButtonElement;
+  const voicesttautosend = document.getElementById("voice-stt-auto-send") as HTMLInputElement;
+  const voiceshortcutinput = document.getElementById("voice-shortcut") as HTMLInputElement;
+  const voicettsenabled = document.getElementById("voice-tts-enabled") as HTMLInputElement;
+  const voicettsvoiceselect = document.getElementById("voice-tts-voice") as HTMLSelectElement;
+  const voicettspreviewbtn = document.getElementById("voice-tts-preview-btn") as HTMLButtonElement;
+  const voicettsrateinput = document.getElementById("voice-tts-rate") as HTMLInputElement;
+  const voicettsrateout = document.getElementById("voice-tts-rate-out") as HTMLOutputElement;
+  const voicettsautoread = document.getElementById("voice-tts-auto-read") as HTMLInputElement;
+  const aivoicesavebtn = document.getElementById("ai-voice-save-btn") as HTMLButtonElement;
+
+  const aiwfbuiltinel = document.getElementById("ai-workflows-builtin") as HTMLElement;
+  const aiwfcountel = document.getElementById("ai-workflows-count") as HTMLElement;
+  const aiwflistel = document.getElementById("ai-workflows-list") as HTMLElement;
+  const aiwfaddbtn = document.getElementById("ai-workflow-add-btn") as HTMLButtonElement;
+  const aiwfsavebtn = document.getElementById("ai-workflows-save-btn") as HTMLButtonElement;
 
   const aisavechathistory = document.getElementById("ai-save-chat-history") as HTMLInputElement;
   const aisessionssummary = document.getElementById("ai-sessions-summary") as HTMLElement;
@@ -213,6 +265,51 @@ export function initpropanel(options: ProPanelOptions): ProPanelController {
   let savedQuickClipAction: QuickClipboardAction = "attach";
   let airole: AiRole = "general";
   let customskills: CustomSkill[] = [];
+  let knowledgeSummary: KnowledgeIndexSummary = {
+    total_files: 0,
+    office_files: 0,
+    skipped_no_text_files: 0,
+    skipped_other_files: 0,
+    updated_at: 0,
+  };
+  interface McpEnvDraft {
+    key: string;
+    is_secret: boolean;
+    value_display: string;
+    has_value: boolean;
+    value_update: string;
+    clear_value: boolean;
+  }
+  interface McpServerDraft {
+    id: string;
+    name: string;
+    enabled: boolean;
+    command: string;
+    argsText: string;
+    cwd: string;
+    env: McpEnvDraft[];
+    diag?: McpServerTestResult | null;
+  }
+  let mcpServers: McpServerDraft[] = [];
+  let voiceView: VoiceSettingsView = {
+    stt_enabled: false,
+    stt_provider: "active_openai",
+    stt_base_url: "",
+    stt_model: "whisper-1",
+    stt_lang: "auto",
+    stt_auto_send: false,
+    has_stt_api_key: false,
+    stt_api_key_masked: "",
+    voice_shortcut: "",
+    tts_enabled: true,
+    tts_auto_read: false,
+    tts_voice: "",
+    tts_rate: 1.0,
+  };
+  let sttApiKeyUpdate = "";
+  let clearSttApiKey = false;
+  let savedVoiceShortcut = "";
+  let axWorkflows: AxWorkflow[] = [];
   let savedwellnessmin = 0;
   let usagestats: UsageStats = { ai_help_count: 0, pomodoro_sessions: 0, completed_todos: 0 };
 
@@ -525,6 +622,19 @@ export function initpropanel(options: ProPanelOptions): ProPanelController {
         label: s.label.trim(),
         prompt: s.prompt.trim(),
       })),
+      mcp_servers: mcpServers.map(buildMcpServerInput),
+      voice: readVoiceSettings(),
+      ax_workflows: axWorkflows.map((wf, idx) => ({
+        id: wf.id || `wf_${idx + 1}`,
+        name: wf.name.trim(),
+        description: wf.description.trim(),
+        steps: wf.steps.slice(0, 3).map((st) => ({
+          kind: st.kind,
+          label: st.label.trim(),
+          prompt_template: st.kind === "ai_prompt" ? (st.prompt_template ?? "") : null,
+          note_profile: st.kind === "save_note" ? (st.note_profile || null) : null,
+        })),
+      })),
     };
   }
 
@@ -571,6 +681,40 @@ export function initpropanel(options: ProPanelOptions): ProPanelController {
     });
     customskills = Array.isArray(ai.custom_skills) ? ai.custom_skills.map((s) => ({ ...s })) : [];
     renderskillslots();
+
+    if (Array.isArray(ai.mcp_servers)) {
+      mcpServers = ai.mcp_servers.map((srv: McpServerConfigView) => ({
+        id: srv.id,
+        name: srv.name,
+        enabled: srv.enabled,
+        command: srv.command,
+        argsText: srv.args.join("\n"),
+        cwd: srv.cwd ?? "",
+        env: srv.env.map((e) => ({
+          key: e.key,
+          is_secret: e.is_secret,
+          value_display: e.value_display,
+          has_value: e.has_value,
+          value_update: "",
+          clear_value: false,
+        })),
+        diag: null,
+      }));
+    }
+    renderMcpServers();
+
+    if (ai.voice) {
+      fillVoiceSettings(ai.voice);
+    }
+
+    if (Array.isArray(ai.ax_workflows)) {
+      axWorkflows = ai.ax_workflows.map((wf) => ({
+        ...wf,
+        steps: wf.steps.map((st) => ({ ...st })),
+      }));
+    }
+    renderWorkflows();
+
     syncaifields();
   }
 
@@ -1025,15 +1169,24 @@ export function initpropanel(options: ProPanelOptions): ProPanelController {
 
   async function commitaisettings() {
     if (!validatecustomskills()) return;
+    if (!validateWorkflows()) return;
     aisavebtn.disabled = true;
     aiskillssavebtn.disabled = true;
+    aimcpsavebtn.disabled = true;
+    aivoicesavebtn.disabled = true;
+    aiwfsavebtn.disabled = true;
     clearbanner("ai-provider");
     clearbanner("ai-knowledge");
     clearbanner("ai-shortcuts");
     clearbanner("ai-webhook");
     clearbanner("ai-skills");
+    clearbanner("ai-mcp");
+    clearbanner("ai-voice");
+    clearbanner("ai-workflows");
     aibaseurlinput.removeAttribute("aria-invalid");
     aiwebhookurlinput.removeAttribute("aria-invalid");
+    voicestturlinput.removeAttribute("aria-invalid");
+    voiceshortcutinput.removeAttribute("aria-invalid");
     try {
       const saved = await saveaisettings(readaisettings());
       fillaisettings(saved);
@@ -1048,24 +1201,36 @@ export function initpropanel(options: ProPanelOptions): ProPanelController {
         });
       } else if (msg.startsWith("E21:")) {
         aibaseurlinput.setAttribute("aria-invalid", "true");
+        voicestturlinput.setAttribute("aria-invalid", "true");
         notify("ai-provider", "warning", t("e21_title"), t("e21_desc"));
+        notify("ai-voice", "warning", t("e21_title"), t("e21_desc"));
       } else if (msg.startsWith("E22:")) {
         aiwebhookurlinput.setAttribute("aria-invalid", "true");
         notify("ai-webhook", "warning", t("e22_title"), t("e22_desc", { detail: msg.slice(4).trim() }));
       } else if (msg.startsWith("E23:")) {
         notify("ai-knowledge", "warning", t("e23_title"), t("e23_desc"));
+      } else if (msg.startsWith("E26:")) {
+        notify("ai-mcp", "warning", t("ai_err_e26"), msg.slice(4).trim() || t("ai_err_e26"));
+      } else if (msg.startsWith("E29:")) {
+        notify("ai-workflows", "warning", t("ai_err_e29"), msg.slice(4).trim() || t("ai_err_e29"));
       } else if (msg.startsWith("E19:SHORTCUT_CONFLICT")) {
         aibubbleshortcutinput.value = savedBubbleShortcut;
         aighostshortcutinput.value = savedGhostShortcut;
         aiquickclipshortcutinput.value = savedQuickClipShortcut;
+        voiceshortcutinput.value = savedVoiceShortcut;
         aiquickclipshortcutinput.setAttribute("aria-invalid", "true");
+        voiceshortcutinput.setAttribute("aria-invalid", "true");
         notify("ai-shortcuts", "warning", t("e19_title"), t("e19_shortcut_conflict"));
+        notify("ai-voice", "warning", t("e19_title"), t("e19_shortcut_conflict"));
       } else if (msg.startsWith("E19:SHORTCUT_RESERVED")) {
         aibubbleshortcutinput.value = savedBubbleShortcut;
         aighostshortcutinput.value = savedGhostShortcut;
         aiquickclipshortcutinput.value = savedQuickClipShortcut;
+        voiceshortcutinput.value = savedVoiceShortcut;
         aiquickclipshortcutinput.setAttribute("aria-invalid", "true");
+        voiceshortcutinput.setAttribute("aria-invalid", "true");
         notify("ai-shortcuts", "warning", t("e19_title"), t("e19_shortcut_reserved"));
+        notify("ai-voice", "warning", t("e19_title"), t("e19_shortcut_reserved"));
       } else if (msg.startsWith("E19:KNOWLEDGE_MAX_3")) {
         notify("ai-knowledge", "warning", t("e19_title"), t("e19_knowledge_max"));
       } else if (msg.startsWith("E19:")) {
@@ -1078,6 +1243,9 @@ export function initpropanel(options: ProPanelOptions): ProPanelController {
     } finally {
       aisavebtn.disabled = false;
       aiskillssavebtn.disabled = false;
+      aimcpsavebtn.disabled = false;
+      aivoicesavebtn.disabled = false;
+      aiwfsavebtn.disabled = false;
     }
   }
 
@@ -1168,7 +1336,811 @@ export function initpropanel(options: ProPanelOptions): ProPanelController {
   });
   noticesclosebtn.addEventListener("click", () => noticesdialog.close());
 
+  // ==================== v0.6.0 V13~V14 (지식 색인 · MCP · 음성 · AX 워크플로우) ====================
+
+  function renderKnowledgeIndexSummary() {
+    if (knowledgeFolders.length === 0) {
+      indexpilltotal.textContent = t("ai_knowledge_index_empty");
+      indexpilloffice.hidden = true;
+      indexpillskipped.hidden = true;
+      indexupdatedel.textContent = "";
+      indexreindexbtn.disabled = true;
+      return;
+    }
+    indexreindexbtn.disabled = false;
+    indexpilltotal.textContent = t("ai_knowledge_index_total", { count: knowledgeSummary.total_files });
+    indexpilloffice.hidden = false;
+    indexpilloffice.textContent = t("ai_knowledge_index_office", { count: knowledgeSummary.office_files });
+    if (knowledgeSummary.skipped_no_text_files > 0) {
+      indexpillskipped.hidden = false;
+      indexpillskipped.textContent = t("ai_knowledge_index_skipped", {
+        count: knowledgeSummary.skipped_no_text_files,
+      });
+      indexpillskipped.title = t("ai_knowledge_index_skipped_title");
+    } else {
+      indexpillskipped.hidden = true;
+    }
+    if (knowledgeSummary.updated_at > 0) {
+      const dt = new Date(knowledgeSummary.updated_at * 1000).toLocaleTimeString();
+      indexupdatedel.textContent = t("ai_knowledge_index_updated", { time: dt });
+    } else {
+      indexupdatedel.textContent = "";
+    }
+  }
+
+  async function refreshKnowledgeIndexSummary() {
+    try {
+      knowledgeSummary = await getknowledgeindexsummary();
+    } catch {
+      // 초기 요약 없음
+    }
+    renderKnowledgeIndexSummary();
+  }
+
+  indexreindexbtn.addEventListener("click", async () => {
+    indexreindexbtn.disabled = true;
+    indexreindexbtn.setAttribute("aria-busy", "true");
+    indexreindexbtn.textContent = t("ai_knowledge_reindexing");
+    clearbanner("ai-knowledge");
+    try {
+      knowledgeSummary = await reindexknowledgefolders();
+      renderKnowledgeIndexSummary();
+      toast("success", t("toast_s12_reindex", { count: knowledgeSummary.total_files }));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.startsWith("E10:") || msg.startsWith("PRO_REQUIRED:")) {
+        notifypro("ai-knowledge", {
+          canTrial: entitlement.trial_started_at === 0,
+          onStartTrial: () => void runstarttrial(),
+          onOpenPro: options.onopenpro,
+        });
+      } else {
+        notify("ai-knowledge", "warning", t("e23_title"), msg);
+      }
+    } finally {
+      indexreindexbtn.removeAttribute("aria-busy");
+      indexreindexbtn.textContent = t("ai_knowledge_reindex_btn");
+      indexreindexbtn.disabled = knowledgeFolders.length === 0;
+    }
+  });
+
+  function buildMcpServerInput(srv: McpServerDraft): McpServerConfigInput {
+    const args = srv.argsText
+      .split(/\r?\n|\s+/)
+      .map((a) => a.trim())
+      .filter(Boolean)
+      .slice(0, 16);
+    const env: McpEnvVarInput[] = srv.env
+      .filter((e) => e.key.trim().length > 0)
+      .slice(0, 16)
+      .map((e) => ({
+        key: e.key.trim(),
+        is_secret: e.is_secret,
+        value_update: e.value_update.trim() ? e.value_update.trim() : null,
+        clear_value: e.clear_value,
+      }));
+    return {
+      id: srv.id,
+      name: srv.name.trim(),
+      enabled: srv.enabled,
+      command: srv.command.trim(),
+      args,
+      cwd: srv.cwd.trim() ? srv.cwd.trim() : null,
+      env,
+    };
+  }
+
+  function renderMcpServers() {
+    const maxSlots = entitlement.is_pro ? 3 : 1;
+    aimcpcountel.textContent = t("ai_mcp_slot_count", { count: mcpServers.length, max: maxSlots });
+    aimcpaddbtn.disabled = mcpServers.length >= 3;
+    aimcplistel.replaceChildren();
+
+    if (mcpServers.length === 0) {
+      const empty = document.createElement("p");
+      empty.className = "form-note";
+      empty.textContent = t("ai_mcp_empty");
+      aimcplistel.append(empty);
+      return;
+    }
+
+    mcpServers.forEach((srv, idx) => {
+      const card = document.createElement("div");
+      card.className = "mcp-server-card";
+      card.dataset.serverId = srv.id;
+
+      const head = document.createElement("div");
+      head.className = "mcp-card-head";
+
+      const enLabel = document.createElement("label");
+      enLabel.className = "checkbox-field";
+      const enCheck = document.createElement("input");
+      enCheck.type = "checkbox";
+      enCheck.checked = srv.enabled;
+      enCheck.addEventListener("change", () => {
+        srv.enabled = enCheck.checked;
+      });
+      const enSpan = document.createElement("span");
+      enSpan.textContent = t("ai_mcp_enabled");
+      enLabel.append(enCheck, enSpan);
+
+      const nameInput = document.createElement("input");
+      nameInput.type = "text";
+      nameInput.maxLength = 32;
+      nameInput.value = srv.name;
+      nameInput.placeholder = t("ai_mcp_name_ph");
+      nameInput.addEventListener("input", () => {
+        nameInput.removeAttribute("aria-invalid");
+        srv.name = nameInput.value;
+      });
+
+      const statusPill = document.createElement("span");
+      statusPill.className = "mcp-status-pill";
+      if (srv.diag) {
+        statusPill.dataset.status = srv.diag.ok ? "ok" : "error";
+        statusPill.textContent = srv.diag.ok
+          ? t("ai_mcp_status_ok", { count: srv.diag.tools.length })
+          : t("ai_mcp_status_err");
+      } else {
+        statusPill.textContent = t("ai_mcp_status_untested");
+      }
+
+      const restartBtn = document.createElement("button");
+      restartBtn.type = "button";
+      restartBtn.className = "mcp-restart-btn";
+      restartBtn.dataset.mcpRestart = srv.id;
+      restartBtn.textContent = t("ai_mcp_restart");
+
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.textContent = t("ai_mcp_delete");
+      delBtn.addEventListener("click", () => {
+        mcpServers.splice(idx, 1);
+        renderMcpServers();
+      });
+
+      head.append(enLabel, nameInput, statusPill, restartBtn, delBtn);
+
+      // Command + Browse
+      const cmdRow = document.createElement("div");
+      cmdRow.className = "license-row";
+      const cmdInput = document.createElement("input");
+      cmdInput.type = "text";
+      cmdInput.className = "mono";
+      cmdInput.maxLength = 260;
+      cmdInput.value = srv.command;
+      cmdInput.placeholder = t("ai_mcp_command_ph");
+      cmdInput.addEventListener("input", () => {
+        cmdInput.removeAttribute("aria-invalid");
+        srv.command = cmdInput.value;
+      });
+
+      const pickCmd = async () => {
+        const picked = await open({ multiple: false });
+        if (typeof picked === "string" && picked.trim()) {
+          srv.command = picked;
+          cmdInput.value = picked;
+          cmdInput.removeAttribute("aria-invalid");
+        }
+      };
+
+      const cmdBrowseBtn = document.createElement("button");
+      cmdBrowseBtn.type = "button";
+      cmdBrowseBtn.dataset.mcpBrowseCmd = srv.id;
+      cmdBrowseBtn.textContent = t("ai_mcp_browse");
+      cmdBrowseBtn.addEventListener("click", () => void pickCmd());
+      cmdRow.append(cmdInput, cmdBrowseBtn);
+
+      // Args
+      const argsInput = document.createElement("textarea");
+      argsInput.className = "mono";
+      argsInput.rows = 2;
+      argsInput.value = srv.argsText;
+      argsInput.placeholder = t("ai_mcp_args_ph");
+      argsInput.addEventListener("input", () => {
+        srv.argsText = argsInput.value;
+      });
+
+      // Cwd
+      const cwdRow = document.createElement("div");
+      cwdRow.className = "license-row";
+      const cwdInput = document.createElement("input");
+      cwdInput.type = "text";
+      cwdInput.className = "mono";
+      cwdInput.value = srv.cwd;
+      cwdInput.placeholder = t("ai_mcp_cwd_ph");
+      cwdInput.addEventListener("input", () => {
+        srv.cwd = cwdInput.value;
+      });
+      const cwdBrowseBtn = document.createElement("button");
+      cwdBrowseBtn.type = "button";
+      cwdBrowseBtn.textContent = "📂";
+      cwdBrowseBtn.addEventListener("click", async () => {
+        const picked = await open({ directory: true, multiple: false });
+        if (typeof picked === "string" && picked.trim()) {
+          srv.cwd = picked;
+          cwdInput.value = picked;
+        }
+      });
+      cwdRow.append(cwdInput, cwdBrowseBtn);
+
+      // Env table
+      const envTable = document.createElement("div");
+      envTable.className = "mcp-env-table";
+      srv.env.forEach((envItem, eIdx) => {
+        const row = document.createElement("div");
+        row.className = "mcp-env-row";
+        const kInput = document.createElement("input");
+        kInput.type = "text";
+        kInput.className = "mono";
+        kInput.value = envItem.key;
+        kInput.placeholder = t("ai_mcp_env_key_ph");
+        kInput.addEventListener("input", () => {
+          envItem.key = kInput.value;
+        });
+
+        const vInput = document.createElement("input");
+        vInput.type = envItem.is_secret ? "password" : "text";
+        vInput.className = "mono";
+        vInput.value = envItem.value_update;
+        vInput.placeholder =
+          envItem.is_secret && envItem.has_value && !envItem.clear_value
+            ? t("ai_mcp_env_val_saved_ph")
+            : t("ai_mcp_env_val_ph");
+        vInput.addEventListener("input", () => {
+          envItem.value_update = vInput.value;
+          envItem.clear_value = false;
+        });
+
+        const secLabel = document.createElement("label");
+        secLabel.className = "checkbox-field";
+        const secCheck = document.createElement("input");
+        secCheck.type = "checkbox";
+        secCheck.checked = envItem.is_secret;
+        secCheck.addEventListener("change", () => {
+          envItem.is_secret = secCheck.checked;
+          vInput.type = envItem.is_secret ? "password" : "text";
+        });
+        const secSpan = document.createElement("span");
+        secSpan.textContent = t("ai_mcp_env_secret");
+        secLabel.append(secCheck, secSpan);
+
+        const rmEnvBtn = document.createElement("button");
+        rmEnvBtn.type = "button";
+        rmEnvBtn.textContent = t("ai_mcp_env_delete");
+        rmEnvBtn.addEventListener("click", () => {
+          srv.env.splice(eIdx, 1);
+          renderMcpServers();
+        });
+
+        row.append(kInput, vInput, secLabel, rmEnvBtn);
+        envTable.append(row);
+      });
+
+      const envAddBtn = document.createElement("button");
+      envAddBtn.type = "button";
+      envAddBtn.textContent = t("ai_mcp_env_add");
+      envAddBtn.disabled = srv.env.length >= 16;
+      envAddBtn.addEventListener("click", () => {
+        srv.env.push({
+          key: "",
+          is_secret: false,
+          value_display: "",
+          has_value: false,
+          value_update: "",
+          clear_value: false,
+        });
+        renderMcpServers();
+      });
+
+      const actionsRow = document.createElement("div");
+      actionsRow.className = "upload-actions";
+      const testBtn = document.createElement("button");
+      testBtn.type = "button";
+      testBtn.dataset.mcpTest = srv.id;
+      testBtn.textContent = t("ai_mcp_test");
+
+      const runTest = async () => {
+        clearbanner("ai-mcp");
+        if (!srv.name.trim() || !srv.command.trim()) {
+          if (!srv.name.trim()) nameInput.setAttribute("aria-invalid", "true");
+          if (!srv.command.trim()) cmdInput.setAttribute("aria-invalid", "true");
+          notify("ai-mcp", "warning", t("ai_err_e26"), t("ai_err_e26"));
+          return;
+        }
+        testBtn.disabled = true;
+        testBtn.textContent = t("ai_mcp_testing");
+        try {
+          srv.diag = await testmcpserver(buildMcpServerInput(srv));
+          renderMcpServers();
+        } catch (err) {
+          notify("ai-mcp", "warning", t("ai_err_e26"), err instanceof Error ? err.message : String(err));
+          testBtn.disabled = false;
+          testBtn.textContent = t("ai_mcp_test");
+        }
+      };
+      testBtn.addEventListener("click", () => void runTest());
+
+      const runRestart = async () => {
+        clearbanner("ai-mcp");
+        restartBtn.disabled = true;
+        try {
+          srv.diag = await restartmcpserver(srv.id);
+          renderMcpServers();
+          if (srv.diag.ok) {
+            toast("success", t("toast_s13_mcp", { tool: srv.name || srv.id }));
+          }
+        } catch (err) {
+          notify("ai-mcp", "warning", t("ai_err_e26"), err instanceof Error ? err.message : String(err));
+        } finally {
+          restartBtn.disabled = false;
+        }
+      };
+      restartBtn.addEventListener("click", () => void runRestart());
+
+      actionsRow.append(testBtn, envAddBtn);
+      card.append(head, cmdRow, argsInput, cwdRow, envTable, actionsRow);
+
+      // 4종 구조화 진단 카드
+      if (srv.diag) {
+        const diagCard = document.createElement("div");
+        diagCard.className = "mcp-diag-card";
+        diagCard.dataset.kind = srv.diag.diagnosis_kind;
+
+        const diagHead = document.createElement("div");
+        diagHead.className = "mcp-diag-head";
+
+        const codeEl = document.createElement("code");
+        codeEl.className = "mono";
+        codeEl.textContent = srv.diag.diagnosis_kind;
+        diagHead.append(codeEl);
+
+        if (!srv.diag.ok) {
+          if (srv.diag.diagnosis_kind === "command_not_found" || srv.diag.diagnosis_kind === "spawn_failed") {
+            const inlineBrowse = document.createElement("button");
+            inlineBrowse.type = "button";
+            inlineBrowse.textContent = t("ai_mcp_browse");
+            inlineBrowse.addEventListener("click", () => void pickCmd());
+            diagHead.append(inlineBrowse);
+          }
+          const inlineRestart = document.createElement("button");
+          inlineRestart.type = "button";
+          inlineRestart.textContent = t("ai_mcp_restart");
+          inlineRestart.addEventListener("click", () => void runRestart());
+          diagHead.append(inlineRestart);
+        }
+
+        const msgEl = document.createElement("span");
+        const hintKey = srv.diag.hint_key as I18nKey;
+        msgEl.textContent = srv.diag.ok
+          ? t("ai_mcp_diag_ok", { ms: srv.diag.latency_ms })
+          : hintKey && t(hintKey) !== hintKey
+            ? t(hintKey)
+            : srv.diag.detail || t("ai_err_e26");
+
+        diagCard.append(diagHead, msgEl);
+
+        if (srv.diag.tools.length > 0) {
+          const toolsWrap = document.createElement("div");
+          toolsWrap.className = "mcp-diag-tools";
+          for (const tool of srv.diag.tools) {
+            const pill = document.createElement("span");
+            pill.className = "mcp-tool-pill mono";
+            pill.textContent = tool.name;
+            pill.title = tool.description;
+            toolsWrap.append(pill);
+          }
+          diagCard.append(toolsWrap);
+        }
+
+        card.append(diagCard);
+      }
+
+      aimcplistel.append(card);
+    });
+  }
+
+  aimcpaddbtn.addEventListener("click", () => {
+    clearbanner("ai-mcp");
+    if (!entitlement.is_pro && mcpServers.length >= 1) {
+      notifypro("ai-mcp", {
+        canTrial: entitlement.trial_started_at === 0,
+        onStartTrial: () => void runstarttrial(),
+        onOpenPro: options.onopenpro,
+      });
+      return;
+    }
+    if (mcpServers.length >= 3) return;
+    mcpServers.push({
+      id: `mcp_${Date.now()}_${mcpServers.length + 1}`,
+      name: "",
+      enabled: true,
+      command: "",
+      argsText: "",
+      cwd: "",
+      env: [],
+      diag: null,
+    });
+    renderMcpServers();
+  });
+
+  aimcpsavebtn.addEventListener("click", () => void commitaisettings());
+
+  // V14: 비침습 음성(STT/TTS) 설정
+  function populateTtsVoices() {
+    const prev = voiceView.tts_voice || voicettsvoiceselect.value;
+    voicettsvoiceselect.replaceChildren();
+    const defOpt = document.createElement("option");
+    defOpt.value = "";
+    defOpt.textContent = t("ai_voice_tts_voice_default");
+    voicettsvoiceselect.append(defOpt);
+    if (typeof window !== "undefined" && "speechSynthesis" in window) {
+      for (const v of window.speechSynthesis.getVoices()) {
+        const opt = document.createElement("option");
+        opt.value = v.name;
+        opt.textContent = `${v.name} (${v.lang})`;
+        voicettsvoiceselect.append(opt);
+      }
+    }
+    voicettsvoiceselect.value = prev || "";
+  }
+
+  if (typeof window !== "undefined" && "speechSynthesis" in window) {
+    window.speechSynthesis.onvoiceschanged = populateTtsVoices;
+  }
+
+  function syncVoiceUi() {
+    const prov =
+      (Array.from(voicesttproviderinputs).find((el) => el.checked)?.value as SttProvider) ||
+      "active_openai";
+    voicestturlrow.hidden = prov === "active_openai";
+    voicesttkeyrow.hidden = prov !== "custom_endpoint";
+    if (prov === "local_whisper" && !voicestturlinput.value.trim()) {
+      voicestturlinput.value = "http://127.0.0.1:8000/v1";
+    }
+    voicesttdpapibadge.textContent = voiceView.has_stt_api_key
+      ? t("dpapi_saved_badge")
+      : t("dpapi_empty_badge");
+    voicesttdpapibadge.dataset.saved = String(voiceView.has_stt_api_key);
+    voicettsrateout.textContent = `${Number(voicettsrateinput.value || 1).toFixed(1)}x`;
+  }
+
+  function fillVoiceSettings(v: VoiceSettingsView) {
+    voiceView = { ...v };
+    sttApiKeyUpdate = "";
+    clearSttApiKey = false;
+    savedVoiceShortcut = v.voice_shortcut ?? "";
+
+    voicesttenabled.checked = Boolean(v.stt_enabled);
+    voicesttproviderinputs.forEach((el) => {
+      el.checked = el.value === (v.stt_provider || "active_openai");
+    });
+    voicestturlinput.value = v.stt_base_url ?? "";
+    voicesttmodelinput.value = v.stt_model || "whisper-1";
+    voicesttlanginputs.forEach((el) => {
+      el.checked = el.value === (v.stt_lang || "auto");
+    });
+    voicesttapikeyinput.value = "";
+    voicesttapikeyinput.placeholder = v.has_stt_api_key ? v.stt_api_key_masked : "sk-...";
+    voicesttautosend.checked = Boolean(v.stt_auto_send);
+    voiceshortcutinput.value = savedVoiceShortcut;
+
+    voicettsenabled.checked = v.tts_enabled ?? true;
+    populateTtsVoices();
+    voicettsvoiceselect.value = v.tts_voice ?? "";
+    const rate = Math.min(1.5, Math.max(0.7, v.tts_rate ?? 1.0));
+    voicettsrateinput.value = String(rate);
+    voicettsautoread.checked = Boolean(v.tts_auto_read);
+    syncVoiceUi();
+  }
+
+  function readVoiceSettings(): VoiceSettingsUpdateInput {
+    const prov =
+      (Array.from(voicesttproviderinputs).find((el) => el.checked)?.value as SttProvider) ||
+      "active_openai";
+    const lang = Array.from(voicesttlanginputs).find((el) => el.checked)?.value || "auto";
+    return {
+      stt_enabled: voicesttenabled.checked,
+      stt_provider: prov,
+      stt_base_url: voicestturlinput.value.trim(),
+      stt_model: voicesttmodelinput.value.trim() || "whisper-1",
+      stt_lang: lang,
+      stt_auto_send: voicesttautosend.checked,
+      stt_api_key_update: sttApiKeyUpdate.trim() ? sttApiKeyUpdate.trim() : null,
+      clear_stt_api_key: clearSttApiKey,
+      voice_shortcut: voiceshortcutinput.value.trim(),
+      tts_enabled: voicettsenabled.checked,
+      tts_auto_read: voicettsautoread.checked,
+      tts_voice: voicettsvoiceselect.value,
+      tts_rate: Number(voicettsrateinput.value) || 1.0,
+    };
+  }
+
+  voicesttproviderinputs.forEach((el) => el.addEventListener("change", syncVoiceUi));
+  voicesttapikeyinput.addEventListener("input", () => {
+    sttApiKeyUpdate = voicesttapikeyinput.value;
+    clearSttApiKey = false;
+  });
+  voicesttkeytoggle.addEventListener("click", () => {
+    const next = voicesttapikeyinput.type === "password" ? "text" : "password";
+    voicesttapikeyinput.type = next;
+    voicesttkeytoggle.setAttribute("aria-pressed", String(next === "text"));
+  });
+  voicesttkeyclear.addEventListener("click", () => {
+    sttApiKeyUpdate = "";
+    clearSttApiKey = true;
+    voicesttapikeyinput.value = "";
+    voiceView.has_stt_api_key = false;
+    syncVoiceUi();
+  });
+  voicettsrateinput.addEventListener("input", () => {
+    voicettsrateout.textContent = `${Number(voicettsrateinput.value || 1).toFixed(1)}x`;
+  });
+  voicettspreviewbtn.addEventListener("click", () => {
+    if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
+    window.speechSynthesis.cancel();
+    const utter = new SpeechSynthesisUtterance(t("ai_voice_tts_preview_sample"));
+    utter.rate = Math.min(1.5, Math.max(0.7, Number(voicettsrateinput.value) || 1.0));
+    const sel = voicettsvoiceselect.value;
+    if (sel) {
+      const match = window.speechSynthesis.getVoices().find((v) => v.name === sel);
+      if (match) utter.voice = match;
+    }
+    window.speechSynthesis.speak(utter);
+  });
+  voicettsautoread.addEventListener("change", () => {
+    if (voicettsautoread.checked && !entitlement.is_pro) {
+      voicettsautoread.checked = false;
+      notifypro("ai-voice", {
+        canTrial: entitlement.trial_started_at === 0,
+        onStartTrial: () => void runstarttrial(),
+        onOpenPro: options.onopenpro,
+      });
+    }
+  });
+  aivoicesavebtn.addEventListener("click", () => void commitaisettings());
+
+  // V14: 커스텀 AX 워크플로우 4슬롯 (2~3단계)
+  const STEP_KINDS: { id: AxWorkflowStepKind; key: I18nKey }[] = [
+    { id: "ai_prompt", key: "wf_step_ai_prompt" },
+    { id: "extract_todos", key: "wf_step_extract_todos" },
+    { id: "save_note", key: "wf_step_save_note" },
+    { id: "send_webhook", key: "wf_step_send_webhook" },
+    { id: "copy_clipboard", key: "wf_step_copy_clipboard" },
+  ];
+
+  function renderWorkflows() {
+    aiwfbuiltinel.replaceChildren();
+    const builtins = [
+      { name: t("wf_builtin_1_name"), pro: false },
+      { name: t("wf_builtin_2_name"), pro: true },
+      { name: t("wf_builtin_3_name"), pro: true },
+    ];
+    for (const b of builtins) {
+      const row = document.createElement("div");
+      row.className = "wf-builtin-row";
+      const lbl = document.createElement("span");
+      lbl.textContent = b.name;
+      row.append(lbl);
+      if (b.pro) {
+        const badge = document.createElement("span");
+        badge.className = "pro-badge";
+        badge.textContent = t("pro_badge");
+        row.append(badge);
+      }
+      aiwfbuiltinel.append(row);
+    }
+
+    aiwfcountel.textContent = `${axWorkflows.length}/4`;
+    aiwfaddbtn.disabled = axWorkflows.length >= 4;
+    aiwflistel.replaceChildren();
+
+    if (axWorkflows.length === 0) {
+      const empty = document.createElement("p");
+      empty.className = "form-note";
+      empty.textContent = t("ai_wf_empty");
+      aiwflistel.append(empty);
+      return;
+    }
+
+    axWorkflows.forEach((wf, wIdx) => {
+      const card = document.createElement("div");
+      card.className = "wf-card";
+      card.dataset.wfId = wf.id;
+
+      const head = document.createElement("div");
+      head.className = "wf-card-head";
+
+      const nameInput = document.createElement("input");
+      nameInput.type = "text";
+      nameInput.maxLength = 24;
+      nameInput.value = wf.name;
+      nameInput.placeholder = t("ai_wf_name_ph");
+      nameInput.addEventListener("input", () => {
+        nameInput.removeAttribute("aria-invalid");
+        wf.name = nameInput.value;
+      });
+
+      const descInput = document.createElement("input");
+      descInput.type = "text";
+      descInput.maxLength = 80;
+      descInput.value = wf.description;
+      descInput.placeholder = t("ai_wf_desc_ph");
+      descInput.addEventListener("input", () => {
+        wf.description = descInput.value;
+      });
+
+      const delWfBtn = document.createElement("button");
+      delWfBtn.type = "button";
+      delWfBtn.textContent = t("ai_wf_delete");
+      delWfBtn.addEventListener("click", () => {
+        axWorkflows.splice(wIdx, 1);
+        renderWorkflows();
+      });
+
+      head.append(nameInput, descInput, delWfBtn);
+      card.append(head);
+
+      wf.steps.forEach((step, sIdx) => {
+        const sRow = document.createElement("div");
+        sRow.className = "wf-step-row";
+        sRow.dataset.stepIndex = String(sIdx);
+
+        const sHead = document.createElement("div");
+        sHead.className = "wf-step-row-head";
+
+        const num = document.createElement("span");
+        num.className = "wf-step-num";
+        num.textContent = String(sIdx + 1);
+
+        const kindSel = document.createElement("select");
+        kindSel.className = "wf-step-kind";
+        for (const k of STEP_KINDS) {
+          const opt = document.createElement("option");
+          opt.value = k.id;
+          opt.textContent = t(k.key);
+          kindSel.append(opt);
+        }
+        kindSel.value = step.kind;
+        kindSel.addEventListener("change", () => {
+          step.kind = kindSel.value;
+          renderWorkflows();
+        });
+
+        const sLabel = document.createElement("input");
+        sLabel.type = "text";
+        sLabel.maxLength = 24;
+        sLabel.value = step.label;
+        sLabel.placeholder = t("ai_wf_step_label_ph");
+        sLabel.addEventListener("input", () => {
+          sLabel.removeAttribute("aria-invalid");
+          step.label = sLabel.value;
+        });
+
+        const delStepBtn = document.createElement("button");
+        delStepBtn.type = "button";
+        delStepBtn.textContent = t("ai_wf_step_delete");
+        delStepBtn.disabled = wf.steps.length <= 2;
+        delStepBtn.addEventListener("click", () => {
+          if (wf.steps.length <= 2) return;
+          wf.steps.splice(sIdx, 1);
+          renderWorkflows();
+        });
+
+        sHead.append(num, kindSel, sLabel, delStepBtn);
+        sRow.append(sHead);
+
+        if (step.kind === "ai_prompt") {
+          const tplInput = document.createElement("textarea");
+          tplInput.className = "wf-step-template";
+          tplInput.rows = 2;
+          tplInput.maxLength = 1500;
+          tplInput.value = step.prompt_template ?? "";
+          tplInput.placeholder = t("ai_wf_step_prompt_ph");
+          tplInput.addEventListener("input", () => {
+            tplInput.removeAttribute("aria-invalid");
+            step.prompt_template = tplInput.value;
+          });
+          sRow.append(tplInput);
+        } else if (step.kind === "save_note") {
+          const profSel = document.createElement("select");
+          for (const [val, lblKey] of [
+            ["", "note_profile_default"],
+            ["work", "note_profile_work"],
+            ["dev", "note_profile_dev"],
+            ["meeting", "note_profile_meeting"],
+          ] as [string, I18nKey][]) {
+            const opt = document.createElement("option");
+            opt.value = val;
+            opt.textContent = t(lblKey);
+            profSel.append(opt);
+          }
+          profSel.value = step.note_profile ?? "";
+          profSel.addEventListener("change", () => {
+            step.note_profile = profSel.value || null;
+          });
+          sRow.append(profSel);
+        }
+
+        card.append(sRow);
+      });
+
+      const addStepBtn = document.createElement("button");
+      addStepBtn.type = "button";
+      addStepBtn.textContent = t("ai_wf_step_add");
+      addStepBtn.disabled = wf.steps.length >= 3;
+      addStepBtn.addEventListener("click", () => {
+        if (wf.steps.length >= 3) return;
+        const nextStep: AxWorkflowStep = {
+          kind: "copy_clipboard",
+          label: t("wf_step_copy_clipboard"),
+        };
+        wf.steps.push(nextStep);
+        renderWorkflows();
+      });
+      card.append(addStepBtn);
+
+      aiwflistel.append(card);
+    });
+  }
+
+  function validateWorkflows(): boolean {
+    clearbanner("ai-workflows");
+    const cards = aiwflistel.querySelectorAll<HTMLElement>(".wf-card");
+    for (let i = 0; i < axWorkflows.length; i++) {
+      const wf = axWorkflows[i];
+      const card = cards[i];
+      if (!wf.name.trim() || wf.steps.length < 2 || wf.steps.length > 3) {
+        const nameEl = card?.querySelector<HTMLInputElement>("input");
+        nameEl?.setAttribute("aria-invalid", "true");
+        nameEl?.focus();
+        notify("ai-workflows", "warning", t("ai_err_e29"), t("ai_err_e29"));
+        return false;
+      }
+      for (let s = 0; s < wf.steps.length; s++) {
+        const st = wf.steps[s];
+        if (!st.label.trim() || (st.kind === "ai_prompt" && !(st.prompt_template ?? "").trim())) {
+          const row = card?.querySelectorAll<HTMLElement>(".wf-step-row")[s];
+          const target =
+            row?.querySelector<HTMLElement>(".wf-step-template") ??
+            row?.querySelector<HTMLElement>("input");
+          target?.setAttribute("aria-invalid", "true");
+          target?.focus();
+          notify("ai-workflows", "warning", t("ai_err_e29"), t("ai_err_e29"));
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+
+  aiwfaddbtn.addEventListener("click", () => {
+    clearbanner("ai-workflows");
+    if (!entitlement.is_pro) {
+      notifypro("ai-workflows", {
+        canTrial: entitlement.trial_started_at === 0,
+        onStartTrial: () => void runstarttrial(),
+        onOpenPro: options.onopenpro,
+      });
+      return;
+    }
+    if (axWorkflows.length >= 4) return;
+    axWorkflows.push({
+      id: `wf_${Date.now()}_${axWorkflows.length + 1}`,
+      name: "",
+      description: "",
+      steps: [
+        { kind: "ai_prompt", label: t("wf_step_ai_prompt"), prompt_template: "{{input}}" },
+        { kind: "copy_clipboard", label: t("wf_step_copy_clipboard") },
+      ],
+    });
+    renderWorkflows();
+  });
+
+  aiwfsavebtn.addEventListener("click", () => void commitaisettings());
+
   void getaisettings().then(fillaisettings);
+  void refreshKnowledgeIndexSummary();
   void listchatsessions()
     .then((store) => {
       savedSessionCount = store.sessions.length;
@@ -1221,6 +2193,11 @@ export function initpropanel(options: ProPanelOptions): ProPanelController {
       renderusagestats();
       renderskillslots();
       renderknowledgefolders();
+      renderKnowledgeIndexSummary();
+      renderMcpServers();
+      populateTtsVoices();
+      syncVoiceUi();
+      renderWorkflows();
       rendersessionssummary();
       syncaifields();
     },

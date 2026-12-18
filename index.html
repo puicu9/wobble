@@ -398,11 +398,36 @@
           <legend><span data-i18n="legend_knowledge_folders">로컬 지식 폴더 (RAG)</span> <span class="pro-badge" data-i18n="pro_badge">PRO</span> <span class="badge" id="ai-knowledge-count">0/3</span></legend>
           <div data-banner-slot="ai-knowledge"></div>
           <div class="field-stack">
+            <div id="ai-knowledge-index-summary" class="index-summary-bar" role="status" aria-live="polite">
+              <div class="index-pills">
+                <span id="index-pill-total" class="index-pill index-pill--total"></span>
+                <span id="index-pill-office" class="index-pill index-pill--office"></span>
+                <span id="index-pill-skipped" class="index-pill index-pill--skip" hidden></span>
+              </div>
+              <div class="index-summary-actions">
+                <span id="ai-knowledge-index-updated" class="form-note mono"></span>
+                <button type="button" id="ai-knowledge-reindex-btn" data-i18n="ai_knowledge_reindex_btn">🔄 다시 색인</button>
+              </div>
+            </div>
             <div id="ai-knowledge-list" class="knowledge-list"></div>
             <div class="upload-actions">
               <button type="button" id="ai-knowledge-add-btn" data-i18n="btn_add_knowledge_folder">+ 폴더 추가…</button>
             </div>
-            <p class="form-note" data-i18n="knowledge_folders_note">등록한 폴더의 텍스트·코드 파일(≤512KB, 폴더당 300개)만 PC 내부 BM25 키워드로 검색합니다. 외부 임베딩 전송은 하지 않습니다.</p>
+            <p class="form-note" data-i18n="knowledge_folders_note">등록한 폴더의 텍스트·코드·오피스 문서(PDF·DOCX·XLSX)만 PC 내부 BM25 키워드로 검색합니다. 외부 임베딩 전송은 하지 않습니다.</p>
+          </div>
+        </fieldset>
+
+        <!-- V13 로컬 MCP(stdio) 서버 관리 -->
+        <fieldset id="ai-mcp-fieldset">
+          <legend><span data-i18n="ai_mcp_title">로컬 MCP 도구 (stdio)</span> <span class="badge" id="ai-mcp-count">0/1</span></legend>
+          <div data-banner-slot="ai-mcp"></div>
+          <div class="field-stack">
+            <p class="form-note" data-i18n="ai_mcp_desc">JSON 파일 편집 없이 GUI로 로컬 stdio MCP 서버를 연결하세요. 모든 도구 실행은 매번 승인 카드를 거칩니다.</p>
+            <div id="ai-mcp-list" class="mcp-server-list"></div>
+            <div class="upload-actions">
+              <button type="button" id="ai-mcp-add-btn" data-i18n="ai_mcp_add">+ MCP 서버 추가</button>
+              <button type="button" id="ai-mcp-save-btn" class="primary" data-i18n="ai_mcp_save">MCP 설정 저장</button>
+            </div>
           </div>
         </fieldset>
 
@@ -498,6 +523,106 @@
           </div>
         </fieldset>
 
+        <!-- V14 비침습 음성 입력(STT) & 로컬 펫 음성 읽기(TTS) -->
+        <fieldset id="ai-voice-fieldset">
+          <legend data-i18n="ai_voice_title">비침습 음성 입력 (STT) &amp; 로컬 펫 음성 읽기 (TTS)</legend>
+          <div data-banner-slot="ai-voice"></div>
+          <div class="field-stack">
+            <p class="form-note voice-noninvasive-note" data-i18n="ai_voice_noninvasive_note">타 앱 포커스·Ctrl+C·Win+V를 가로채지 않으며, 명시적 클릭/단축키 시에만 마이크가 켜집니다.</p>
+            <label class="checkbox-field">
+              <input type="checkbox" id="voice-stt-enabled" />
+              <span data-i18n="ai_voice_stt_enabled">말풍선 음성 입력 사용</span>
+            </label>
+            <label class="field"><span data-i18n="ai_voice_stt_provider">STT 제공자</span>
+              <div class="segmented" role="radiogroup" data-i18n-aria="ai_voice_stt_provider" aria-label="STT 제공자">
+                <label><input type="radio" name="voice_stt_provider" value="active_openai" checked /><span data-i18n="ai_voice_stt_active_openai">활성 OpenAI 키</span></label>
+                <label><input type="radio" name="voice_stt_provider" value="local_whisper" /><span data-i18n="ai_voice_stt_local_whisper">로컬 Whisper (127.0.0.1)</span></label>
+                <label><input type="radio" name="voice_stt_provider" value="custom_endpoint" /><span data-i18n="ai_voice_stt_custom">커스텀 엔드포인트</span></label>
+              </div>
+              <span></span>
+            </label>
+            <div id="voice-stt-url-row" class="field-stack">
+              <label class="field"><span data-i18n="ai_voice_stt_url">STT 엔드포인트 URL</span>
+                <input type="url" class="mono" id="voice-stt-url" autocomplete="off" spellcheck="false" placeholder="http://127.0.0.1:8000/v1" />
+                <span></span>
+              </label>
+            </div>
+            <label class="field"><span data-i18n="ai_voice_stt_model">STT 모델</span>
+              <input type="text" class="mono" id="voice-stt-model" autocomplete="off" spellcheck="false" placeholder="whisper-1" />
+              <span></span>
+            </label>
+            <label class="field"><span data-i18n="ai_voice_stt_lang">음성 언어</span>
+              <div class="segmented" role="radiogroup" data-i18n-aria="ai_voice_stt_lang" aria-label="음성 언어">
+                <label><input type="radio" name="voice_stt_lang" value="auto" checked /><span data-i18n="ai_voice_stt_lang_auto">자동</span></label>
+                <label><input type="radio" name="voice_stt_lang" value="ko" /><span data-i18n="ai_voice_stt_lang_ko">한국어</span></label>
+                <label><input type="radio" name="voice_stt_lang" value="en" /><span data-i18n="ai_voice_stt_lang_en">English</span></label>
+              </div>
+              <span></span>
+            </label>
+            <div id="voice-stt-key-row" class="field-stack" hidden>
+              <label class="field"><span data-i18n="ai_voice_stt_key">커스텀 STT API 키</span>
+                <div class="api-key-wrap">
+                  <span class="dpapi-badge" id="voice-stt-dpapi-badge"></span>
+                  <input type="password" class="mono" id="voice-stt-api-key" autocomplete="off" spellcheck="false" />
+                  <button type="button" id="voice-stt-key-toggle" class="icon-toggle-btn" aria-pressed="false">👁</button>
+                  <button type="button" id="voice-stt-key-clear" data-i18n="btn_clear_api_key">키 삭제</button>
+                </div>
+                <span></span>
+              </label>
+            </div>
+            <label class="checkbox-field">
+              <input type="checkbox" id="voice-stt-auto-send" />
+              <span data-i18n="ai_voice_stt_auto_send">전사 후 말풍선 입력창에 먼저 삽입 (자동 전송 끄기 권장)</span>
+            </label>
+            <label class="field"><span><span data-i18n="ai_voice_shortcut">전역 음성 입력 단축키</span> <span class="pro-badge" data-i18n="pro_badge">PRO</span></span>
+              <input type="text" class="mono" id="voice-shortcut" autocomplete="off" spellcheck="false" placeholder="Ctrl+Alt+V" />
+              <span></span>
+            </label>
+
+            <hr class="section-divider" />
+
+            <label class="checkbox-field">
+              <input type="checkbox" id="voice-tts-enabled" checked />
+              <span data-i18n="ai_voice_tts_enabled">응답 카드 음성 읽기 버튼 표시</span>
+              <span class="privacy-badge privacy-badge--local" data-i18n="tts_local_badge">100% 로컬 · 외부 전송 없음</span>
+            </label>
+            <label class="field"><span data-i18n="ai_voice_tts_voice">로컬 음성 선택</span>
+              <div class="license-row">
+                <select id="voice-tts-voice"></select>
+                <button type="button" id="voice-tts-preview-btn" data-i18n="ai_voice_tts_preview">🔊 미리 듣기</button>
+              </div>
+              <span></span>
+            </label>
+            <label class="field"><span data-i18n="ai_voice_tts_rate">읽기 속도</span>
+              <input type="range" id="voice-tts-rate" min="0.7" max="1.5" step="0.1" value="1.0" />
+              <output id="voice-tts-rate-out" class="mono">1.0x</output>
+            </label>
+            <label class="checkbox-field">
+              <input type="checkbox" id="voice-tts-auto-read" />
+              <span><span data-i18n="ai_voice_tts_auto_read">AI 응답 완료 시 자동으로 읽기</span> <span class="pro-badge" data-i18n="pro_badge">PRO</span></span>
+            </label>
+            <div class="upload-actions">
+              <button type="button" id="ai-voice-save-btn" class="primary" data-i18n="ai_voice_save">음성 설정 저장</button>
+            </div>
+          </div>
+        </fieldset>
+
+        <!-- V14 다단계 AX 워크플로우 체이닝 (/wf) -->
+        <fieldset id="ai-workflows-fieldset">
+          <legend><span data-i18n="ai_wf_title">다단계 AX 워크플로우 체이닝 (/wf)</span> <span class="pro-badge" data-i18n="pro_badge">PRO</span> <span class="badge" id="ai-workflows-count">0/4</span></legend>
+          <div data-banner-slot="ai-workflows"></div>
+          <div class="field-stack">
+            <p class="form-note" data-i18n="ai_wf_builtin_title">내장 워크플로우 (3종)</p>
+            <div id="ai-workflows-builtin" class="wf-builtin-list"></div>
+            <p class="form-note" data-i18n="ai_wf_custom_title">커스텀 워크플로우 (최대 4개)</p>
+            <div id="ai-workflows-list" class="wf-custom-list"></div>
+            <div class="upload-actions">
+              <button type="button" id="ai-workflow-add-btn" data-i18n="ai_wf_add">+ 워크플로우 추가</button>
+              <button type="button" id="ai-workflows-save-btn" class="primary" data-i18n="ai_wf_save">워크플로우 저장</button>
+            </div>
+          </div>
+        </fieldset>
+
         <fieldset id="ai-privacy-fieldset">
           <legend data-i18n="legend_privacy">데이터 전송 &amp; 프라이버시 고지</legend>
           <div class="privacy-tier-card">
@@ -505,21 +630,21 @@
               <span class="privacy-badge privacy-badge--step" data-i18n="privacy_step_1_badge">1단계 · 무텔레메트리</span>
               <div>
                 <strong data-i18n="privacy_tier_1">Wobble 자체 서버 수집 없음 (무텔레메트리)</strong>
-                <p class="form-note" data-i18n="privacy_tier_1_desc">사용 통계·대화·할 일·노트·지식 폴더는 이 PC에만 저장됩니다.</p>
+                <p class="form-note" data-i18n="privacy_tier_1_desc">사용 통계·대화·할 일·노트·지식 폴더·추출 캐시는 이 PC에만 저장됩니다.</p>
               </div>
             </div>
             <div class="privacy-tier-row">
               <span class="privacy-badge privacy-badge--local" data-i18n="privacy_step_2_badge">2단계 · 완전 로컬 모드</span>
               <div>
-                <strong data-i18n="privacy_tier_2">로컬 Ollama 사용 시 PC 밖 전송 없음</strong>
-                <p class="form-note" data-i18n="privacy_tier_2_desc">오프라인 환경에서도 외부 전송 없이 그대로 동작합니다.</p>
+                <strong data-i18n="privacy_tier_2">로컬 Ollama · 로컬 Whisper · 로컬 지식 · 로컬 MCP · 로컬 TTS 실행 시 PC 밖 전송 없음</strong>
+                <p class="form-note" data-i18n="privacy_tier_2_desc">오프라인 환경에서도 외부 전송 없이 동작합니다.</p>
               </div>
             </div>
             <div class="privacy-tier-row">
-              <span class="privacy-badge privacy-badge--cloud" data-i18n="privacy_step_3_badge">3단계 · 명시적 실행 전송</span>
+              <span class="privacy-badge privacy-badge--cloud" data-i18n="privacy_step_3_badge">3단계 · 명시적 실행·승인 전송</span>
               <div>
-                <strong data-i18n="privacy_tier_3">클라우드 BYOK·웹훅은 사용자가 실행할 때만 선택한 대상(API/웹훅)으로 직접 전송</strong>
-                <p class="form-note" data-i18n="privacy_tier_3_desc">전송 전 시크릿 감지 가드(E24)가 키·토큰 유출을 사전 경고합니다.</p>
+                <strong data-i18n="privacy_tier_3">클라우드 BYOK · 클라우드 STT · 웹훅은 사용자가 실행(또는 승인)할 때만 선택한 대상(API/웹훅)으로 직접 전송</strong>
+                <p class="form-note" data-i18n="privacy_tier_3_desc">전송 전 시크릿 감지 가드(E24)가 키·토큰 유출을 경고합니다.</p>
               </div>
             </div>
           </div>

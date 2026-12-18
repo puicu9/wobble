@@ -257,6 +257,163 @@
   --privacy-cloud-badge-bg: var(--info-soft);
   --privacy-cloud-badge-text: var(--info);
 
+  /* ---------- 12. F42 오피스 문서 직접 첨부 칩 · 페이지/시트 출처 배지 · 색인 요약 ---------- */
+  --office-pdf-bg: light-dark(#fdf0ed, rgb(235 87 87 / 0.16));
+  --office-pdf-border: light-dark(#f2c2b8, rgb(235 87 87 / 0.42));
+  --office-pdf-text: light-dark(#a92b1d, #ff9386);
+
+  --office-docx-bg: light-dark(#edf3fd, rgb(92 148 250 / 0.16));
+  --office-docx-border: light-dark(#bfd3f5, rgb(92 148 250 / 0.42));
+  --office-docx-text: light-dark(#1e4fa3, #8bb6ff);
+
+  --office-xlsx-bg: light-dark(#e9f6ee, rgb(74 203 127 / 0.16));
+  --office-xlsx-border: light-dark(#b2dfc2, rgb(74 203 127 / 0.42));
+  --office-xlsx-text: light-dark(#166c3b, #6bd997);
+
+  --source-loc-bg: light-dark(rgb(35 31 27 / 0.08), rgb(255 255 255 / 0.1));
+  --source-loc-text: light-dark(#4b352a, #e2d9cf);
+  --source-loc-fs: 10px;
+  --source-loc-radius: 4px;
+
+  --index-summary-bg: var(--surface-2);
+  --index-summary-border: var(--border);
+  --index-summary-radius: var(--radius-md);
+  --index-pill-total-bg: var(--panel);
+  --index-pill-total-border: var(--border);
+  --index-pill-total-text: var(--text);
+  --index-pill-office-bg: var(--accent-soft);
+  --index-pill-office-border: color-mix(in srgb, var(--accent) 40%, transparent);
+  --index-pill-office-text: var(--accent-text);
+  --index-pill-skip-bg: var(--warning-soft);
+  --index-pill-skip-border: var(--warning-border);
+  --index-pill-skip-text: var(--warning);
+
+  --office-warn-bg: var(--warning-soft);
+  --office-warn-border: var(--warning-border);
+  --office-warn-accent: var(--warning);
+  --office-warn-cta-bg: var(--panel);
+  --office-warn-cta-border: var(--accent);
+  --office-warn-cta-text: var(--accent-text);
+  --office-warn-cta-hover: var(--accent-soft);
+
+  /* ---------- 13. F43 Human-in-the-Loop 로컬 MCP(stdio) 승인 카드 · 결과 배지 · 진단 ---------- */
+  --mcp-toggle-active-bg: light-dark(#fff0db, rgb(255 165 61 / 0.2));
+  --mcp-toggle-active-border: var(--accent);
+  --mcp-toggle-active-text: var(--accent-text);
+  --mcp-count-dot-bg: var(--accent);
+  --mcp-count-dot-text: var(--on-accent);
+
+  --mcp-hil-bg: light-dark(#fffaf2, #2b241d);
+  --mcp-hil-border: light-dark(#f2c28b, rgb(255 165 61 / 0.45));
+  --mcp-hil-accent-bar: var(--accent);
+  --mcp-hil-radius: var(--radius-lg);
+  --mcp-hil-shadow: var(--shadow-sm);
+  --mcp-hil-server-bg: var(--surface-2);
+  --mcp-hil-server-text: var(--muted);
+  --mcp-hil-tool-color: var(--accent-text);
+  --mcp-hil-round-bg: var(--info-soft);
+  --mcp-hil-round-text: var(--info);
+  --mcp-hil-json-bg: light-dark(#f7f3ec, #1b1815);
+  --mcp-hil-json-border: var(--border);
+  --mcp-hil-json-text: var(--text);
+  --mcp-hil-json-max-h: 120px;
+
+  --mcp-approve-bg: var(--accent);
+  --mcp-approve-bg-hover: var(--accent-hover);
+  --mcp-approve-text: var(--on-accent);
+  --mcp-reject-bg: var(--panel);
+  --mcp-reject-border: var(--danger-border);
+  --mcp-reject-text: var(--danger);
+  --mcp-reject-hover: var(--danger-soft);
+
+  --mcp-result-bg: var(--surface-2);
+  --mcp-result-border: var(--border);
+  --mcp-result-radius: var(--radius-md);
+  --mcp-result-ok-bg: var(--success-soft);
+  --mcp-result-ok-border: var(--success-border);
+  --mcp-result-ok-text: var(--success);
+  --mcp-result-rej-bg: var(--warning-soft);
+  --mcp-result-rej-border: var(--warning-border);
+  --mcp-result-rej-text: var(--warning);
+  --mcp-result-err-bg: var(--danger-soft);
+  --mcp-result-err-border: var(--danger-border);
+  --mcp-result-err-text: var(--danger);
+  --mcp-result-preview-max-h: 140px;
+
+  --mcp-card-bg: var(--surface-2);
+  --mcp-card-border: var(--border);
+  --mcp-card-radius: var(--radius-md);
+  --mcp-diag-path-bg: light-dark(#fff6e5, rgb(245 197 66 / 0.14));
+  --mcp-diag-path-border: var(--warning-border);
+  --mcp-diag-path-text: var(--warning);
+  --mcp-restart-bg: var(--panel);
+  --mcp-restart-border: var(--accent);
+  --mcp-restart-text: var(--accent-text);
+  --mcp-restart-hover: var(--accent-soft);
+  --mcp-tool-pill-bg: var(--panel);
+  --mcp-tool-pill-border: var(--border);
+
+  /* ---------- 14. F44 비침습 음성 입력(STT) 녹음 바 & 로컬 펫 음성 읽기(TTS) ---------- */
+  --voice-rec-bg: light-dark(#fef2f2, rgb(255 107 107 / 0.14));
+  --voice-rec-border: var(--danger-border);
+  --voice-rec-accent: var(--danger);
+  --voice-rec-text: var(--text);
+  --voice-rec-muted: var(--muted);
+  --voice-rec-radius: var(--radius-md);
+  --voice-wave-bar-bg: var(--danger);
+  --voice-wave-bar-idle: light-dark(rgb(198 40 40 / 0.25), rgb(255 107 107 / 0.28));
+  --voice-wave-w: 3px;
+  --voice-wave-gap: 2px;
+  --voice-pulse-duration: 1100ms;
+
+  --voice-transcribing-bg: var(--info-soft);
+  --voice-transcribing-border: var(--info-border);
+  --voice-transcribing-text: var(--info);
+
+  --tts-btn-bg: transparent;
+  --tts-btn-border: var(--border);
+  --tts-btn-text: var(--muted);
+  --tts-btn-active-bg: var(--accent-soft);
+  --tts-btn-active-border: var(--accent);
+  --tts-btn-active-text: var(--accent-text);
+  --tts-local-tag-bg: var(--success-soft);
+  --tts-local-tag-text: var(--success);
+
+  /* ---------- 15. F45 /wf 다단계 AX 워크플로우 스테퍼 & 세션 내보내기 ---------- */
+  --wf-bar-bg: light-dark(#fff8ef, #29231d);
+  --wf-bar-border: light-dark(#f2c894, rgb(255 165 61 / 0.38));
+  --wf-bar-radius: var(--radius-md);
+  --wf-step-done-bg: var(--success);
+  --wf-step-done-text: #ffffff;
+  --wf-step-active-bg: var(--accent);
+  --wf-step-active-text: var(--on-accent);
+  --wf-step-pending-bg: var(--surface-2);
+  --wf-step-pending-border: var(--border-strong);
+  --wf-step-pending-text: var(--muted);
+  --wf-step-aborted-bg: var(--warning-soft);
+  --wf-step-aborted-border: var(--warning-border);
+  --wf-step-aborted-text: var(--warning);
+  --wf-connector-idle: var(--border-strong);
+  --wf-connector-done: var(--success);
+  --wf-progress-track: light-dark(rgb(242 138 18 / 0.16), rgb(255 165 61 / 0.18));
+  --wf-progress-fill: var(--accent);
+
+  --export-popover-w: 224px;
+  --export-item-hover: var(--accent-soft);
+  --export-fmt-badge-bg: var(--surface-2);
+  --export-fmt-badge-text: var(--muted);
+
+  --wf-kind-ai-bg: var(--accent-soft);
+  --wf-kind-ai-text: var(--accent-text);
+  --wf-kind-todo-bg: var(--success-soft);
+  --wf-kind-todo-text: var(--success);
+  --wf-kind-note-bg: var(--info-soft);
+  --wf-kind-note-text: var(--info);
+  --wf-kind-webhook-bg: light-dark(#f3ecfd, rgb(179 136 255 / 0.16));
+  --wf-kind-webhook-text: light-dark(#6b35b8, #c7a6ff);
+  --wf-kind-clip-bg: var(--surface-2);
+  --wf-kind-clip-text: var(--text);
+
   font-family: var(--font-ui);
   font-size: var(--fs-md);
   line-height: var(--lh-normal);
@@ -272,6 +429,7 @@
     --duration-base: 0ms;
     --duration-slow: 0ms;
     --stream-cursor-blink: 0ms;
+    --voice-pulse-duration: 0ms;
   }
 }
 

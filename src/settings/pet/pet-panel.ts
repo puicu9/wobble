@@ -14,6 +14,7 @@ import {
 } from "../../shared/feedback";
 import { t, type I18nKey } from "../../shared/i18n";
 import { applypetmarkup, renderpet } from "../../shared/pet";
+import { replaceWithSvg } from "../../shared/safe-dom";
 import {
   formatoutputs,
   getpetsettings,
@@ -131,18 +132,29 @@ function updatepreviewtag(settings: PetSettings, ispro: boolean) {
   }
 }
 
-function buildthumb(
+function applythumb(
+  thumbel: HTMLElement,
   kind: PetSettings["pet_kind"],
   settings: PetSettings,
   imageurlstr: string,
-): { empty: boolean; html: string } {
+): HTMLImageElement | null {
   if (kind !== "image") {
-    return { empty: false, html: renderpet(kind as PetKind, settings.pet_color, settings.pet_accessory) };
+    thumbel.classList.remove("is-empty");
+    replaceWithSvg(thumbel, renderpet(kind as PetKind, settings.pet_color, settings.pet_accessory));
+    return null;
   }
   if (!settings.pet_image_file || !imageurlstr) {
-    return { empty: true, html: "＋" };
+    thumbel.classList.add("is-empty");
+    thumbel.replaceChildren(document.createTextNode("＋"));
+    return null;
   }
-  return { empty: false, html: `<img src="${imageurlstr}" alt="" draggable="false" />` };
+  thumbel.classList.remove("is-empty");
+  const img = document.createElement("img");
+  img.src = imageurlstr;
+  img.alt = "";
+  img.draggable = false;
+  thumbel.replaceChildren(img);
+  return img;
 }
 
 /** 펫 탭 초기화 및 다국어·엔타이틀먼트 연동 */
@@ -156,11 +168,31 @@ export function initpetpanel(opts: PetPanelInitOptions): PetPanelController {
   }
 
   function renderkindcards() {
-    kindgridel.innerHTML = PET_KINDS.map(({ id, key, pro }) => {
+    const frag = document.createDocumentFragment();
+    for (const { id, key, pro } of PET_KINDS) {
       const name = t(key);
-      const badge = pro ? `<span class="pro-badge card-pro-badge">${t("pro_badge")}</span>` : "";
-      return `<label class="option-card" title="${name}">${badge}<input type="radio" name="pet_kind" value="${id}" /><span class="thumb" data-pet-thumb="${id}"></span><span>${name}</span></label>`;
-    }).join("");
+      const label = document.createElement("label");
+      label.className = "option-card";
+      label.title = name;
+      if (pro) {
+        const badge = document.createElement("span");
+        badge.className = "pro-badge card-pro-badge";
+        badge.textContent = t("pro_badge");
+        label.append(badge);
+      }
+      const input = document.createElement("input");
+      input.type = "radio";
+      input.name = "pet_kind";
+      input.value = id;
+      const thumb = document.createElement("span");
+      thumb.className = "thumb";
+      thumb.dataset.petThumb = id;
+      const span = document.createElement("span");
+      span.textContent = name;
+      label.append(input, thumb, span);
+      frag.append(label);
+    }
+    kindgridel.replaceChildren(frag);
     if (previewpet) fillpetform(previewpet);
   }
 
@@ -221,10 +253,7 @@ export function initpetpanel(opts: PetPanelInitOptions): PetPanelController {
     if (seq !== renderseq) return;
 
     for (const thumbel of kindgridel.querySelectorAll<HTMLElement>("[data-pet-thumb]")) {
-      const thumb = buildthumb(thumbel.dataset.petThumb as PetSettings["pet_kind"], settings, petimgurl);
-      thumbel.classList.toggle("is-empty", thumb.empty);
-      thumbel.innerHTML = thumb.html;
-      const thumbimg = thumbel.querySelector("img");
+      const thumbimg = applythumb(thumbel, thumbel.dataset.petThumb as PetSettings["pet_kind"], settings, petimgurl);
       thumbimg?.addEventListener(
         "error",
         () => {

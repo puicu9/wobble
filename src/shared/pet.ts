@@ -6,10 +6,16 @@ import {
   type PetPalette,
 } from "./animals";
 import { imageurl } from "./cursor";
+import { replaceWithSvg } from "./safe-dom";
 import type { PetKind, PetSettings } from "./settings";
 
-/** 잠잘 때만 보이는 Zzz (좌우 반전 영향을 받지 않도록 svg·img 밖에 둠) */
-const ZZZ = `<span class="pet-zzz">Zz</span>`;
+/** 잠잘 때만 보이는 Zzz 요소 생성 (좌우 반전 영향을 받지 않도록 svg·img 밖에 둠) */
+function makezzz(): HTMLSpanElement {
+  const span = document.createElement("span");
+  span.className = "pet-zzz";
+  span.textContent = "Zz";
+  return span;
+}
 
 /** clipPath ID 충돌 방지용 시퀀스 (설정 썸네일 6종과 미리보기가 동시에 렌더될 수 있음) */
 let clipseq = 0;
@@ -140,19 +146,8 @@ export function renderpet(kind: PetKind, color: string, accessory: PetAccessory 
     `<g class="pet-leg pet-leg-b">${nearleg(27, p, isfox, nearfill)}</g>` +
     `<g class="pet-head">${renderanimalparts(kind, color, p)}${headacc}</g>` +
     neckacc +
-    `</g></svg>` +
-    ZZZ
+    `</g></svg>`
   );
-}
-
-/** 펫 설정으로 마크업을 만든다. (내 이미지는 업로드 파일, 파일이 없으면 기본 고양이) */
-export async function renderpetsettings(pet: PetSettings, accessory?: PetAccessory): Promise<string> {
-  if (pet.pet_kind === "image" && pet.pet_image_file) {
-    return `<img class="pet-image" src="${await imageurl(pet.pet_image_file)}" alt="" draggable="false" />${ZZZ}`;
-  }
-  const resolved =
-    accessory ?? (pet as PetSettings & { pet_accessory?: PetAccessory }).pet_accessory ?? "none";
-  return renderpet(pet.pet_kind === "image" ? "cat" : pet.pet_kind, pet.pet_color, resolved);
 }
 
 const applyseq = new WeakMap<HTMLElement, number>();
@@ -170,22 +165,31 @@ export async function applypetmarkup(
   const seq = (applyseq.get(el) ?? 0) + 1;
   applyseq.set(el, seq);
 
-  const markup = await renderpetsettings(pet, accessory);
-  if (applyseq.get(el) !== seq) return;
-
   const resolved =
     accessory ?? (pet as PetSettings & { pet_accessory?: PetAccessory }).pet_accessory ?? "none";
-  el.innerHTML = markup;
+
   if (pet.pet_kind === "image" && pet.pet_image_file) {
-    const img = el.querySelector<HTMLImageElement>("img.pet-image");
-    img?.addEventListener(
+    const url = await imageurl(pet.pet_image_file);
+    if (applyseq.get(el) !== seq) return;
+    const img = document.createElement("img");
+    img.className = "pet-image";
+    img.src = url;
+    img.alt = "";
+    img.draggable = false;
+    el.replaceChildren(img, makezzz());
+    img.addEventListener(
       "error",
       () => {
         if (applyseq.get(el) !== seq) return;
-        el.innerHTML = renderpet("cat", pet.pet_color, resolved);
+        replaceWithSvg(el, renderpet("cat", pet.pet_color, resolved));
+        el.append(makezzz());
         onimageerror?.();
       },
       { once: true },
     );
+    return;
   }
+
+  replaceWithSvg(el, renderpet(pet.pet_kind === "image" ? "cat" : pet.pet_kind, pet.pet_color, resolved));
+  el.append(makezzz());
 }

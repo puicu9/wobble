@@ -71,11 +71,16 @@ pub fn set_app_icon(
     entitlement: State<'_, EntitlementState>,
     icon_key: String,
 ) -> Result<String, String> {
-    if !entitlement.is_pro() {
-        return Err("PRO_REQUIRED:app_icon".into());
-    }
-    select(&app, &icon_key)?;
-    Ok(icon_key)
+    // N2: 오류 상세를 현재 UI 언어로 현지화
+    let i18n_app = app.clone();
+    let result = (move || -> Result<String, String> {
+        if !entitlement.is_pro() {
+            return Err("PRO_REQUIRED:app_icon".into());
+        }
+        select(&app, &icon_key)?;
+        Ok(icon_key)
+    })();
+    crate::error_i18n::localize_result(&i18n_app, result)
 }
 
 /// 엔타이틀먼트 변동 시 트레이·설정 창 아이콘을 즉시 동기화한다.

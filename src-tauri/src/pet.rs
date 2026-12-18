@@ -143,41 +143,61 @@ pub fn apply_mood(mood: PetMood) {
 
 /// 펫 표정을 전환하는 Tauri 커맨드
 #[tauri::command]
-pub fn set_pet_mood(mood: String) -> Result<(), String> {
-    let parsed = PetMood::parse(&mood)
-        .ok_or_else(|| format!("지원하지 않는 펫 표정입니다: {mood}"))?;
-    apply_mood(parsed);
-    Ok(())
+pub fn set_pet_mood(app: tauri::AppHandle, mood: String) -> Result<(), String> {
+    // N2: 오류 상세를 현재 UI 언어로 현지화
+    let i18n_app = app.clone();
+    let result = (move || -> Result<(), String> {
+        let parsed = PetMood::parse(&mood)
+            .ok_or_else(|| format!("지원하지 않는 펫 표정입니다: {mood}"))?;
+        apply_mood(parsed);
+        Ok(())
+    })();
+    crate::error_i18n::localize_result(&i18n_app, result)
 }
 
 /// 펫 현재 화면 좌표 바로 위에 `pet-bubble` 창을 배치하고 표시한다.
 #[tauri::command]
 pub fn show_pet_bubble(app: AppHandle) -> Result<(), String> {
-    show_bubble_window(&app)
+    // N2: 오류 상세를 현재 UI 언어로 현지화
+    let i18n_app = app.clone();
+    let result = (move || -> Result<(), String> {
+        show_bubble_window(&app)
+    })();
+    crate::error_i18n::localize_result(&i18n_app, result)
 }
 
 /// `pet-bubble` 창을 숨긴다.
 #[tauri::command]
 pub fn hide_pet_bubble(app: AppHandle) -> Result<(), String> {
-    if let Some(bubble) = app.get_webview_window(BUBBLE_LABEL) {
-        bubble.hide().map_err(|e| e.to_string())?;
-    }
-    Ok(())
+    // N2: 오류 상세를 현재 UI 언어로 현지화
+    let i18n_app = app.clone();
+    let result = (move || -> Result<(), String> {
+        if let Some(bubble) = app.get_webview_window(BUBBLE_LABEL) {
+            bubble.hide().map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    })();
+    crate::error_i18n::localize_result(&i18n_app, result)
 }
 
 /// `pet-bubble` 창 표시 상태를 토글하고 최종 표시 여부를 반환한다.
 #[tauri::command]
 pub fn toggle_pet_bubble(app: AppHandle) -> Result<bool, String> {
-    let Some(bubble) = app.get_webview_window(BUBBLE_LABEL) else {
-        return Err("pet-bubble 창을 찾을 수 없습니다.".into());
-    };
-    if bubble.is_visible().unwrap_or(false) {
-        bubble.hide().map_err(|e| e.to_string())?;
-        Ok(false)
-    } else {
-        show_bubble_window(&app)?;
-        Ok(true)
-    }
+    // N2: 오류 상세를 현재 UI 언어로 현지화
+    let i18n_app = app.clone();
+    let result = (move || -> Result<bool, String> {
+        let Some(bubble) = app.get_webview_window(BUBBLE_LABEL) else {
+            return Err("pet-bubble 창을 찾을 수 없습니다.".into());
+        };
+        if bubble.is_visible().unwrap_or(false) {
+            bubble.hide().map_err(|e| e.to_string())?;
+            Ok(false)
+        } else {
+            show_bubble_window(&app)?;
+            Ok(true)
+        }
+    })();
+    crate::error_i18n::localize_result(&i18n_app, result)
 }
 
 /// 말풍선 창 고정 여부를 반환한다.
@@ -317,60 +337,65 @@ pub struct DroppedPetPayload {
 
 /// 펫 창 위로 드롭된 파일(이미지 또는 텍스트/코드)을 읽어 말풍선 전달용으로 변환한다.
 #[tauri::command]
-pub fn read_dropped_file_for_pet(path: String) -> Result<DroppedPetPayload, String> {
-    let p = std::path::Path::new(path.trim());
-    if !p.is_file() {
-        return Err("지원되는 파일이 아닙니다.".into());
-    }
-    let title = p
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_else(|| "Dropped File".to_string());
-    let ext = p
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|s| s.to_ascii_lowercase())
-        .unwrap_or_default();
-
-    let meta = std::fs::metadata(p).map_err(|e| format!("파일 정보 조회 실패: {e}"))?;
-    if matches!(
-        ext.as_str(),
-        "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp"
-    ) {
-        if meta.len() > 10 * 1024 * 1024 {
-            return Err("이미지는 10MB 이하만 지원합니다.".into());
+pub fn read_dropped_file_for_pet(app: tauri::AppHandle, path: String) -> Result<DroppedPetPayload, String> {
+    // N2: 오류 상세를 현재 UI 언어로 현지화
+    let i18n_app = app.clone();
+    let result = (move || -> Result<DroppedPetPayload, String> {
+        let p = std::path::Path::new(path.trim());
+        if !p.is_file() {
+            return Err("지원되는 파일이 아닙니다.".into());
         }
-        let bytes = std::fs::read(p).map_err(|e| format!("이미지 읽기 실패: {e}"))?;
-        let mime = match ext.as_str() {
-            "jpg" | "jpeg" => "image/jpeg",
-            "webp" => "image/webp",
-            "gif" => "image/gif",
-            "bmp" => "image/bmp",
-            _ => "image/png",
-        };
-        let b64 = format!("data:{mime};base64,{}", crate::preset::base64_encode(&bytes));
-        return Ok(DroppedPetPayload {
-            kind: "image".to_string(),
-            title,
-            text: None,
-            base64_png: Some(b64),
-        });
-    }
+        let title = p
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "Dropped File".to_string());
+        let ext = p
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default();
 
-    if meta.len() > 256 * 1024 {
-        return Err("텍스트 파일은 256KB 이하만 지원합니다.".into());
-    }
-    let bytes = std::fs::read(p).map_err(|e| format!("파일 읽기 실패: {e}"))?;
-    let mut text = String::from_utf8_lossy(&bytes).to_string();
-    if text.chars().count() > 6000 {
-        text = text.chars().take(6000).collect::<String>() + "\n…(이하 생략)";
-    }
-    Ok(DroppedPetPayload {
-        kind: "text".to_string(),
-        title,
-        text: Some(text),
-        base64_png: None,
-    })
+        let meta = std::fs::metadata(p).map_err(|e| format!("파일 정보 조회 실패: {e}"))?;
+        if matches!(
+            ext.as_str(),
+            "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp"
+        ) {
+            if meta.len() > 10 * 1024 * 1024 {
+                return Err("이미지는 10MB 이하만 지원합니다.".into());
+            }
+            let bytes = std::fs::read(p).map_err(|e| format!("이미지 읽기 실패: {e}"))?;
+            let mime = match ext.as_str() {
+                "jpg" | "jpeg" => "image/jpeg",
+                "webp" => "image/webp",
+                "gif" => "image/gif",
+                "bmp" => "image/bmp",
+                _ => "image/png",
+            };
+            let b64 = format!("data:{mime};base64,{}", crate::preset::base64_encode(&bytes));
+            return Ok(DroppedPetPayload {
+                kind: "image".to_string(),
+                title,
+                text: None,
+                base64_png: Some(b64),
+            });
+        }
+
+        if meta.len() > 256 * 1024 {
+            return Err("텍스트 파일은 256KB 이하만 지원합니다.".into());
+        }
+        let bytes = std::fs::read(p).map_err(|e| format!("파일 읽기 실패: {e}"))?;
+        let mut text = String::from_utf8_lossy(&bytes).to_string();
+        if text.chars().count() > 6000 {
+            text = text.chars().take(6000).collect::<String>() + "\n…(이하 생략)";
+        }
+        Ok(DroppedPetPayload {
+            kind: "text".to_string(),
+            title,
+            text: Some(text),
+            base64_png: None,
+        })
+    })();
+    crate::error_i18n::localize_result(&i18n_app, result)
 }
 
 /// 사용자가 말풍선 기본 크기(사이드 패널 제외)를 조절할 때 호출하는 Tauri 커맨드
@@ -381,72 +406,77 @@ pub fn set_pet_bubble_size(
     height: f64,
     anchor_right_bottom: Option<bool>,
 ) -> Result<(f64, f64), String> {
-    let clamped_w = width.clamp(BUBBLE_MIN_WIDTH, BUBBLE_MAX_WIDTH).round();
-    let clamped_h = height.clamp(BUBBLE_MIN_HEIGHT, BUBBLE_MAX_HEIGHT).round();
+    // N2: 오류 상세를 현재 UI 언어로 현지화
+    let i18n_app = app.clone();
+    let result = (move || -> Result<(f64, f64), String> {
+        let clamped_w = width.clamp(BUBBLE_MIN_WIDTH, BUBBLE_MAX_WIDTH).round();
+        let clamped_h = height.clamp(BUBBLE_MIN_HEIGHT, BUBBLE_MAX_HEIGHT).round();
 
-    *BUBBLE_BASE_SIZE.lock().unwrap_or_else(|e| e.into_inner()) = (clamped_w, clamped_h);
+        *BUBBLE_BASE_SIZE.lock().unwrap_or_else(|e| e.into_inner()) = (clamped_w, clamped_h);
 
-    let Some(bubble) = app.get_webview_window(BUBBLE_LABEL) else {
-        return Ok((clamped_w, clamped_h));
-    };
-
-    let (work_x, work_y, work_w, work_h, scale) = current_bubble_monitor_area(&app, &bubble)?;
-    let (panel_open, panel_w, _) = *BUBBLE_SIDE_PANEL.lock().unwrap_or_else(|e| e.into_inner());
-    let margin = (BUBBLE_MARGIN_LOGICAL * scale).round() as i32;
-    let max_phys_w = (work_w - margin * 2).max(320);
-    let max_phys_h = (work_h - margin * 2).max(360);
-
-    let total_logical_w = if panel_open {
-        clamped_w + panel_w
-    } else {
-        clamped_w
-    };
-    let target_phys_w = ((total_logical_w * scale).round() as i32).min(max_phys_w);
-    let target_phys_h = ((clamped_h * scale).round() as i32).min(max_phys_h);
-
-    let old_pos = bubble.outer_position().ok();
-    let old_size = bubble.outer_size().ok();
-
-    let _guard = SuppressFollowGuard::enter();
-    bubble
-        .set_size(PhysicalSize::new(target_phys_w as u32, target_phys_h as u32))
-        .map_err(|e| e.to_string())?;
-
-    if let Some(pos) = old_pos {
-        let min_x = work_x + margin;
-        let max_x = (work_x + work_w - target_phys_w - margin).max(min_x);
-        let min_y = work_y + margin;
-        let max_y = (work_y + work_h - target_phys_h - margin).max(min_y);
-
-        let (desired_x, desired_y) = if anchor_right_bottom.unwrap_or(false) {
-            if let Some(sz) = old_size {
-                (
-                    pos.x + sz.width as i32 - target_phys_w,
-                    pos.y + sz.height as i32 - target_phys_h,
-                )
-            } else {
-                (pos.x, pos.y)
-            }
-        } else {
-            (pos.x, pos.y)
+        let Some(bubble) = app.get_webview_window(BUBBLE_LABEL) else {
+            return Ok((clamped_w, clamped_h));
         };
 
-        let nx = desired_x.clamp(min_x, max_x);
-        let ny = desired_y.clamp(min_y, max_y);
-        if nx != pos.x || ny != pos.y {
-            let _ = bubble.set_position(PhysicalPosition::new(nx, ny));
-        }
-    }
+        let (work_x, work_y, work_w, work_h, scale) = current_bubble_monitor_area(&app, &bubble)?;
+        let (panel_open, panel_w, _) = *BUBBLE_SIDE_PANEL.lock().unwrap_or_else(|e| e.into_inner());
+        let margin = (BUBBLE_MARGIN_LOGICAL * scale).round() as i32;
+        let max_phys_w = (work_w - margin * 2).max(320);
+        let max_phys_h = (work_h - margin * 2).max(360);
 
-    let final_base_w = if panel_open {
-        ((target_phys_w as f64 / scale) - panel_w).max(BUBBLE_MIN_WIDTH)
-    } else {
-        target_phys_w as f64 / scale
-    };
-    let final_base_h = target_phys_h as f64 / scale;
-    *BUBBLE_BASE_SIZE.lock().unwrap_or_else(|e| e.into_inner()) = (final_base_w, final_base_h);
-    emit_bubble_tail_offset(&app);
-    Ok((final_base_w, final_base_h))
+        let total_logical_w = if panel_open {
+            clamped_w + panel_w
+        } else {
+            clamped_w
+        };
+        let target_phys_w = ((total_logical_w * scale).round() as i32).min(max_phys_w);
+        let target_phys_h = ((clamped_h * scale).round() as i32).min(max_phys_h);
+
+        let old_pos = bubble.outer_position().ok();
+        let old_size = bubble.outer_size().ok();
+
+        let _guard = SuppressFollowGuard::enter();
+        bubble
+            .set_size(PhysicalSize::new(target_phys_w as u32, target_phys_h as u32))
+            .map_err(|e| e.to_string())?;
+
+        if let Some(pos) = old_pos {
+            let min_x = work_x + margin;
+            let max_x = (work_x + work_w - target_phys_w - margin).max(min_x);
+            let min_y = work_y + margin;
+            let max_y = (work_y + work_h - target_phys_h - margin).max(min_y);
+
+            let (desired_x, desired_y) = if anchor_right_bottom.unwrap_or(false) {
+                if let Some(sz) = old_size {
+                    (
+                        pos.x + sz.width as i32 - target_phys_w,
+                        pos.y + sz.height as i32 - target_phys_h,
+                    )
+                } else {
+                    (pos.x, pos.y)
+                }
+            } else {
+                (pos.x, pos.y)
+            };
+
+            let nx = desired_x.clamp(min_x, max_x);
+            let ny = desired_y.clamp(min_y, max_y);
+            if nx != pos.x || ny != pos.y {
+                let _ = bubble.set_position(PhysicalPosition::new(nx, ny));
+            }
+        }
+
+        let final_base_w = if panel_open {
+            ((target_phys_w as f64 / scale) - panel_w).max(BUBBLE_MIN_WIDTH)
+        } else {
+            target_phys_w as f64 / scale
+        };
+        let final_base_h = target_phys_h as f64 / scale;
+        *BUBBLE_BASE_SIZE.lock().unwrap_or_else(|e| e.into_inner()) = (final_base_w, final_base_h);
+        emit_bubble_tail_offset(&app);
+        Ok((final_base_w, final_base_h))
+    })();
+    crate::error_i18n::localize_result(&i18n_app, result)
 }
 
 /// 노트 미리보기 사이드 패널 열기/닫기에 맞춰 말풍선 창 너비를 스마트하게 확장·복원한다.
@@ -456,88 +486,93 @@ pub fn set_pet_bubble_side_panel(
     open: bool,
     panel_width: f64,
 ) -> Result<String, String> {
-    let panel_w = panel_width.clamp(240.0, 480.0).round();
-    let Some(bubble) = app.get_webview_window(BUBBLE_LABEL) else {
-        return Err("pet-bubble 창을 찾을 수 없습니다.".into());
-    };
+    // N2: 오류 상세를 현재 UI 언어로 현지화
+    let i18n_app = app.clone();
+    let result = (move || -> Result<String, String> {
+        let panel_w = panel_width.clamp(240.0, 480.0).round();
+        let Some(bubble) = app.get_webview_window(BUBBLE_LABEL) else {
+            return Err("pet-bubble 창을 찾을 수 없습니다.".into());
+        };
 
-    let (base_w, base_h) = *BUBBLE_BASE_SIZE.lock().unwrap_or_else(|e| e.into_inner());
-    let (prev_open, prev_panel_w, prev_left) =
-        *BUBBLE_SIDE_PANEL.lock().unwrap_or_else(|e| e.into_inner());
-    let (work_x, work_y, work_w, work_h, scale) = current_bubble_monitor_area(&app, &bubble)?;
+        let (base_w, base_h) = *BUBBLE_BASE_SIZE.lock().unwrap_or_else(|e| e.into_inner());
+        let (prev_open, prev_panel_w, prev_left) =
+            *BUBBLE_SIDE_PANEL.lock().unwrap_or_else(|e| e.into_inner());
+        let (work_x, work_y, work_w, work_h, scale) = current_bubble_monitor_area(&app, &bubble)?;
 
-    let margin = (BUBBLE_MARGIN_LOGICAL * scale).round() as i32;
-    let max_phys_w = (work_w - margin * 2).max(320);
-    let max_phys_h = (work_h - margin * 2).max(360);
-    let base_phys_w = ((base_w * scale).round() as i32).min(max_phys_w);
-    let panel_phys_w = (panel_w * scale).round() as i32;
-    let target_phys_h = ((base_h * scale).round() as i32).min(max_phys_h);
+        let margin = (BUBBLE_MARGIN_LOGICAL * scale).round() as i32;
+        let max_phys_w = (work_w - margin * 2).max(320);
+        let max_phys_h = (work_h - margin * 2).max(360);
+        let base_phys_w = ((base_w * scale).round() as i32).min(max_phys_w);
+        let panel_phys_w = (panel_w * scale).round() as i32;
+        let target_phys_h = ((base_h * scale).round() as i32).min(max_phys_h);
 
-    let pos = bubble
-        .outer_position()
-        .unwrap_or(PhysicalPosition::new(work_x + margin, work_y + margin));
+        let pos = bubble
+            .outer_position()
+            .unwrap_or(PhysicalPosition::new(work_x + margin, work_y + margin));
 
-    let _guard = SuppressFollowGuard::enter();
+        let _guard = SuppressFollowGuard::enter();
 
-    if open {
-        let total_phys_w = (base_phys_w + panel_phys_w).min(max_phys_w);
-        let right_edge = work_x + work_w - margin;
-        let fits_right = pos.x + total_phys_w <= right_edge;
+        if open {
+            let total_phys_w = (base_phys_w + panel_phys_w).min(max_phys_w);
+            let right_edge = work_x + work_w - margin;
+            let fits_right = pos.x + total_phys_w <= right_edge;
 
-        let (side, new_x) = if prev_open {
-            // 이미 열려 있는 상태면 기존 방향 유지
-            if prev_left {
-                ("left", pos.x.clamp(work_x + margin, (right_edge - total_phys_w).max(work_x + margin)))
+            let (side, new_x) = if prev_open {
+                // 이미 열려 있는 상태면 기존 방향 유지
+                if prev_left {
+                    ("left", pos.x.clamp(work_x + margin, (right_edge - total_phys_w).max(work_x + margin)))
+                } else {
+                    ("right", pos.x.clamp(work_x + margin, (right_edge - total_phys_w).max(work_x + margin)))
+                }
+            } else if fits_right {
+                ("right", pos.x)
             } else {
-                ("right", pos.x.clamp(work_x + margin, (right_edge - total_phys_w).max(work_x + margin)))
+                // 우측 공간이 부족하면 창을 왼쪽으로 밀고 패널을 좌측에 배치해 본체 위치를 최대한 유지
+                let shifted_x = (pos.x - (total_phys_w - base_phys_w))
+                    .clamp(work_x + margin, (right_edge - total_phys_w).max(work_x + margin));
+                ("left", shifted_x)
+            };
+
+            let min_y = work_y + margin;
+            let max_y = (work_y + work_h - target_phys_h - margin).max(min_y);
+            let new_y = pos.y.clamp(min_y, max_y);
+
+            *BUBBLE_SIDE_PANEL.lock().unwrap_or_else(|e| e.into_inner()) =
+                (true, panel_w, side == "left");
+
+            if side == "left" && new_x != pos.x {
+                let _ = bubble.set_position(PhysicalPosition::new(new_x, new_y));
             }
-        } else if fits_right {
-            ("right", pos.x)
+            bubble
+                .set_size(PhysicalSize::new(total_phys_w as u32, target_phys_h as u32))
+                .map_err(|e| e.to_string())?;
+            if side == "right" && new_y != pos.y {
+                let _ = bubble.set_position(PhysicalPosition::new(new_x, new_y));
+            }
+            emit_bubble_tail_offset(&app);
+            Ok(side.to_string())
         } else {
-            // 우측 공간이 부족하면 창을 왼쪽으로 밀고 패널을 좌측에 배치해 본체 위치를 최대한 유지
-            let shifted_x = (pos.x - (total_phys_w - base_phys_w))
-                .clamp(work_x + margin, (right_edge - total_phys_w).max(work_x + margin));
-            ("left", shifted_x)
-        };
+            *BUBBLE_SIDE_PANEL.lock().unwrap_or_else(|e| e.into_inner()) = (false, 0.0, false);
+            let restore_x = if prev_open && prev_left {
+                let prev_panel_phys = (prev_panel_w * scale).round() as i32;
+                let right_edge = work_x + work_w - margin;
+                (pos.x + prev_panel_phys).clamp(work_x + margin, (right_edge - base_phys_w).max(work_x + margin))
+            } else {
+                let right_edge = work_x + work_w - margin;
+                pos.x.clamp(work_x + margin, (right_edge - base_phys_w).max(work_x + margin))
+            };
 
-        let min_y = work_y + margin;
-        let max_y = (work_y + work_h - target_phys_h - margin).max(min_y);
-        let new_y = pos.y.clamp(min_y, max_y);
-
-        *BUBBLE_SIDE_PANEL.lock().unwrap_or_else(|e| e.into_inner()) =
-            (true, panel_w, side == "left");
-
-        if side == "left" && new_x != pos.x {
-            let _ = bubble.set_position(PhysicalPosition::new(new_x, new_y));
+            bubble
+                .set_size(PhysicalSize::new(base_phys_w as u32, target_phys_h as u32))
+                .map_err(|e| e.to_string())?;
+            if restore_x != pos.x {
+                let _ = bubble.set_position(PhysicalPosition::new(restore_x, pos.y));
+            }
+            emit_bubble_tail_offset(&app);
+            Ok("closed".to_string())
         }
-        bubble
-            .set_size(PhysicalSize::new(total_phys_w as u32, target_phys_h as u32))
-            .map_err(|e| e.to_string())?;
-        if side == "right" && new_y != pos.y {
-            let _ = bubble.set_position(PhysicalPosition::new(new_x, new_y));
-        }
-        emit_bubble_tail_offset(&app);
-        Ok(side.to_string())
-    } else {
-        *BUBBLE_SIDE_PANEL.lock().unwrap_or_else(|e| e.into_inner()) = (false, 0.0, false);
-        let restore_x = if prev_open && prev_left {
-            let prev_panel_phys = (prev_panel_w * scale).round() as i32;
-            let right_edge = work_x + work_w - margin;
-            (pos.x + prev_panel_phys).clamp(work_x + margin, (right_edge - base_phys_w).max(work_x + margin))
-        } else {
-            let right_edge = work_x + work_w - margin;
-            pos.x.clamp(work_x + margin, (right_edge - base_phys_w).max(work_x + margin))
-        };
-
-        bubble
-            .set_size(PhysicalSize::new(base_phys_w as u32, target_phys_h as u32))
-            .map_err(|e| e.to_string())?;
-        if restore_x != pos.x {
-            let _ = bubble.set_position(PhysicalPosition::new(restore_x, pos.y));
-        }
-        emit_bubble_tail_offset(&app);
-        Ok("closed".to_string())
-    }
+    })();
+    crate::error_i18n::localize_result(&i18n_app, result)
 }
 
 /// `pet-bubble` 창을 펫 머리 위(공간 부족 시 아래)에 클램핑해 띄운다.

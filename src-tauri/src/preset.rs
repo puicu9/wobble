@@ -40,33 +40,38 @@ pub fn export_preset(
     entitlement: State<'_, EntitlementState>,
     path: String,
 ) -> Result<(), String> {
-    if !entitlement.is_pro() {
-        return Err("PRO_REQUIRED:preset".into());
-    }
-    let path = check_path(&path)?;
-    let settings = state.current();
-    let image = if settings.cursor_mode == "image" && !settings.image_file.is_empty() {
-        let file = images::image_path(&app, &settings.image_file)?;
-        let ext = file
-            .extension()
-            .map(|ext| ext.to_string_lossy().to_string())
-            .unwrap_or_default();
-        let data = fs::read(&file).map_err(|e| format!("이미지를 읽지 못했습니다: {e}"))?;
-        Some(PresetImage {
-            ext,
-            data: base64_encode(&data),
-        })
-    } else {
-        None
-    };
-    let preset = Preset {
-        app: PRESET_APP.into(),
-        version: PRESET_VERSION,
-        settings,
-        image,
-    };
-    let json = serde_json::to_string_pretty(&preset).map_err(|e| e.to_string())?;
-    fs::write(path, json).map_err(|e| format!("파일을 저장하지 못했습니다: {e}"))
+    // N2: 오류 상세를 현재 UI 언어로 현지화
+    let i18n_app = app.clone();
+    let result = (move || -> Result<(), String> {
+        if !entitlement.is_pro() {
+            return Err("PRO_REQUIRED:preset".into());
+        }
+        let path = check_path(&path)?;
+        let settings = state.current();
+        let image = if settings.cursor_mode == "image" && !settings.image_file.is_empty() {
+            let file = images::image_path(&app, &settings.image_file)?;
+            let ext = file
+                .extension()
+                .map(|ext| ext.to_string_lossy().to_string())
+                .unwrap_or_default();
+            let data = fs::read(&file).map_err(|e| format!("이미지를 읽지 못했습니다: {e}"))?;
+            Some(PresetImage {
+                ext,
+                data: base64_encode(&data),
+            })
+        } else {
+            None
+        };
+        let preset = Preset {
+            app: PRESET_APP.into(),
+            version: PRESET_VERSION,
+            settings,
+            image,
+        };
+        let json = serde_json::to_string_pretty(&preset).map_err(|e| e.to_string())?;
+        fs::write(path, json).map_err(|e| format!("파일을 저장하지 못했습니다: {e}"))
+    })();
+    crate::error_i18n::localize_result(&i18n_app, result)
 }
 
 /// 프리셋 파일을 읽어 커서 모양 설정을 적용한다. (Pro 전용)
@@ -78,46 +83,51 @@ pub fn import_preset(
     entitlement: State<'_, EntitlementState>,
     path: String,
 ) -> Result<AppSettings, String> {
-    if !entitlement.is_pro() {
-        return Err("PRO_REQUIRED:preset".into());
-    }
-    let path = check_path(&path)?;
-    let size = fs::metadata(path).map_err(|e| e.to_string())?.len();
-    if size > MAX_PRESET_BYTES {
-        return Err("프리셋 파일이 너무 큽니다.".into());
-    }
-    let text = fs::read_to_string(path).map_err(|e| format!("파일을 읽지 못했습니다: {e}"))?;
-    let preset: Preset =
-        serde_json::from_str(&text).map_err(|_| "Wobble 프리셋 파일이 아닙니다.".to_string())?;
-    if preset.app != PRESET_APP || preset.version > PRESET_VERSION {
-        return Err("지원하지 않는 프리셋 파일입니다.".into());
-    }
-
-    let current = state.current();
-    let mut imported = AppSettings {
-        sensitivity: current.sensitivity,
-        hold_ms: current.hold_ms,
-        real_cursor: current.real_cursor.clone(),
-        spotlight_shortcut: current.spotlight_shortcut.clone(),
-        spotlight_radius: current.spotlight_radius,
-        spotlight_dim: current.spotlight_dim,
-        click_ripple: current.click_ripple.clone(),
-        ripple_color: current.ripple_color.clone(),
-        ripple_buttons: current.ripple_buttons.clone(),
-        ripple_right_color: current.ripple_right_color.clone(),
-        ripple_middle_color: current.ripple_middle_color.clone(),
-        ..preset.settings
-    };
-    // 이미지가 함께 들어 있으면 내 커서 이미지로 저장, 없으면 기존 이미지 유지
-    imported.image_file = match preset.image {
-        Some(image) => {
-            let data = base64_decode(&image.data)
-                .ok_or_else(|| "프리셋의 이미지 데이터가 손상되었습니다.".to_string())?;
-            images::store_image(&app, &data, &image.ext, images::CURSOR_PREFIX)?
+    // N2: 오류 상세를 현재 UI 언어로 현지화
+    let i18n_app = app.clone();
+    let result = (move || -> Result<AppSettings, String> {
+        if !entitlement.is_pro() {
+            return Err("PRO_REQUIRED:preset".into());
         }
-        None => current.image_file,
-    };
-    settings::apply_settings(&app, &state, imported, true)
+        let path = check_path(&path)?;
+        let size = fs::metadata(path).map_err(|e| e.to_string())?.len();
+        if size > MAX_PRESET_BYTES {
+            return Err("프리셋 파일이 너무 큽니다.".into());
+        }
+        let text = fs::read_to_string(path).map_err(|e| format!("파일을 읽지 못했습니다: {e}"))?;
+        let preset: Preset =
+            serde_json::from_str(&text).map_err(|_| "Wobble 프리셋 파일이 아닙니다.".to_string())?;
+        if preset.app != PRESET_APP || preset.version > PRESET_VERSION {
+            return Err("지원하지 않는 프리셋 파일입니다.".into());
+        }
+
+        let current = state.current();
+        let mut imported = AppSettings {
+            sensitivity: current.sensitivity,
+            hold_ms: current.hold_ms,
+            real_cursor: current.real_cursor.clone(),
+            spotlight_shortcut: current.spotlight_shortcut.clone(),
+            spotlight_radius: current.spotlight_radius,
+            spotlight_dim: current.spotlight_dim,
+            click_ripple: current.click_ripple.clone(),
+            ripple_color: current.ripple_color.clone(),
+            ripple_buttons: current.ripple_buttons.clone(),
+            ripple_right_color: current.ripple_right_color.clone(),
+            ripple_middle_color: current.ripple_middle_color.clone(),
+            ..preset.settings
+        };
+        // 이미지가 함께 들어 있으면 내 커서 이미지로 저장, 없으면 기존 이미지 유지
+        imported.image_file = match preset.image {
+            Some(image) => {
+                let data = base64_decode(&image.data)
+                    .ok_or_else(|| "프리셋의 이미지 데이터가 손상되었습니다.".to_string())?;
+                images::store_image(&app, &data, &image.ext, images::CURSOR_PREFIX)?
+            }
+            None => current.image_file,
+        };
+        settings::apply_settings(&app, &state, imported, true)
+    })();
+    crate::error_i18n::localize_result(&i18n_app, result)
 }
 
 /// 프리셋 경로가 .json 파일인지 확인한다.

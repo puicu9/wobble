@@ -37,6 +37,21 @@ pub struct SourceCitation {
     pub label: String,
     /// 로컬 파일 절대 경로 (open_local_source에 전달)
     pub file_path: Option<String>,
+    /// v0.6 F42: 오피스 문서 위치 (예: "p.2", "Sheet1")
+    pub page_or_sheet: Option<String>,
+}
+
+/// v0.6 F43: MCP 도구 실행 기록 (`ai-stream-done.tool_calls` → 세션 저장)
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ToolExecutionRecord {
+    pub call_id: String,
+    pub server_name: String,
+    pub tool_name: String,
+    pub arguments_preview: String,
+    /// "approved" | "rejected" | "error"
+    pub status: String,
+    pub output_preview: Option<String>,
 }
 
 /// 영구 대화 메시지 레코드 (F40)
@@ -56,6 +71,10 @@ pub struct ChatMessageRecord {
     pub aborted: bool,
     pub sources: Vec<SourceCitation>,
     pub attachment_names: Vec<String>,
+    /// v0.6 F43: 이 응답에서 실행된 MCP 도구 기록
+    pub tool_calls: Vec<ToolExecutionRecord>,
+    /// v0.6 F45: 워크플로우 실행으로 생성된 메시지면 워크플로우 이름
+    pub workflow_name: Option<String>,
 }
 
 /// 영구 대화 세션 (F40)
@@ -303,10 +322,14 @@ pub fn list_chat_sessions(
     app: AppHandle,
     entitlement: State<'_, EntitlementState>,
 ) -> Result<ChatSessionsStore, String> {
-    let path = sessions_path(&app)?;
-    let _lock = CHAT_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let store = load_store_from(&path);
-    Ok(project_store(&store, entitlement.is_pro()))
+    // N2: 오류 상세를 현재 UI 언어로 현지화
+    let result = (|| {
+        let path = sessions_path(&app)?;
+        let _lock = CHAT_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let store = load_store_from(&path);
+        Ok(project_store(&store, entitlement.is_pro()))
+    })();
+    crate::error_i18n::localize_result(&app, result)
 }
 
 /// 대화 세션 저장 (`save_chat_history == false`면 디스크 쓰기 생략)
@@ -318,21 +341,25 @@ pub fn save_chat_session(
     session: ChatSession,
     set_active: Option<bool>,
 ) -> Result<ChatSessionsStore, String> {
-    let path = sessions_path(&app)?;
-    let pro = entitlement.is_pro();
-    let _lock = CHAT_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let store = load_store_from(&path);
-    let (updated, should_write) = plan_session_save(
-        store,
-        session,
-        set_active.unwrap_or(true),
-        pro,
-        settings.ai_settings().save_chat_history,
-    );
-    if should_write {
-        write_store_atomic(&path, &updated)?;
-    }
-    Ok(project_store(&updated, pro))
+    // N2: 오류 상세를 현재 UI 언어로 현지화
+    let result = (|| {
+        let path = sessions_path(&app)?;
+        let pro = entitlement.is_pro();
+        let _lock = CHAT_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let store = load_store_from(&path);
+        let (updated, should_write) = plan_session_save(
+            store,
+            session,
+            set_active.unwrap_or(true),
+            pro,
+            settings.ai_settings().save_chat_history,
+        );
+        if should_write {
+            write_store_atomic(&path, &updated)?;
+        }
+        Ok(project_store(&updated, pro))
+    })();
+    crate::error_i18n::localize_result(&app, result)
 }
 
 /// 세션 저장 계획: (갱신된 스토어, 디스크 쓰기 여부)를 돌려준다.
@@ -359,22 +386,212 @@ pub fn delete_chat_session(
     entitlement: State<'_, EntitlementState>,
     session_id: String,
 ) -> Result<ChatSessionsStore, String> {
-    let path = sessions_path(&app)?;
-    let _lock = CHAT_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let store = load_store_from(&path);
-    let updated = remove_session(store, session_id.trim());
-    write_store_atomic(&path, &updated)?;
-    Ok(project_store(&updated, entitlement.is_pro()))
+    // N2: 오류 상세를 현재 UI 언어로 현지화
+    let result = (|| {
+        let path = sessions_path(&app)?;
+        let _lock = CHAT_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let store = load_store_from(&path);
+        let updated = remove_session(store, session_id.trim());
+        write_store_atomic(&path, &updated)?;
+        Ok(project_store(&updated, entitlement.is_pro()))
+    })();
+    crate::error_i18n::localize_result(&app, result)
 }
 
 /// 모든 대화 세션 삭제 (빈 스토어로 원자적 덮어쓰기)
 #[tauri::command]
 pub fn clear_chat_sessions(app: AppHandle) -> Result<ChatSessionsStore, String> {
-    let path = sessions_path(&app)?;
-    let _lock = CHAT_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let empty = ChatSessionsStore::default();
-    write_store_atomic(&path, &empty)?;
-    Ok(empty)
+    // N2: 오류 상세를 현재 UI 언어로 현지화
+    let result = (|| {
+        let path = sessions_path(&app)?;
+        let _lock = CHAT_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let empty = ChatSessionsStore::default();
+        write_store_atomic(&path, &empty)?;
+        Ok(empty)
+    })();
+    crate::error_i18n::localize_result(&app, result)
+}
+
+// ===================================================================
+// v0.6 F45: 대화 세션 내보내기 (Markdown Free / JSON Pro)
+// ===================================================================
+
+/// 내보내기 대상 경로를 검증한다. (절대 경로 + 형식별 확장자 `.md`/`.json` — 위반 시 E29)
+pub(crate) fn validate_export_path(target_path: &str, format: &str) -> Result<PathBuf, String> {
+    let p = PathBuf::from(target_path.trim());
+    let ext = p
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    if target_path.trim().is_empty() || !p.is_absolute() || ext != format {
+        return Err("E29:EXPORT_INVALID_PATH".into());
+    }
+    Ok(p)
+}
+
+/// 바이트를 임시 파일(`.tmp`)에 쓰고 `sync_all()` 후 `rename`으로 원자적 교체한다. (실패 시 E29)
+pub(crate) fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() && !parent.is_dir() {
+            fs::create_dir_all(parent).map_err(|e| format!("E29:내보내기 폴더 생성 실패: {e}"))?;
+        }
+    }
+    let tmp = sibling_with_suffix(path, ".tmp");
+    let written = (|| -> std::io::Result<()> {
+        let mut file = fs::File::create(&tmp)?;
+        file.write_all(bytes)?;
+        file.sync_all()
+    })();
+    if let Err(e) = written {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("E29:내보내기 파일 쓰기 실패: {e}"));
+    }
+    fs::rename(&tmp, path).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        format!("E29:내보내기 파일 쓰기 실패: {e}")
+    })
+}
+
+fn format_epoch(secs: u64) -> String {
+    crate::ai::format_utc_timestamp(UNIX_EPOCH + std::time::Duration::from_secs(secs))
+}
+
+/// 세션을 Markdown으로 렌더링한다. (시각·역할·본문·도구 실행 로그·출처(파일명 + 위치) 포함)
+pub(crate) fn render_session_markdown(session: &ChatSession) -> String {
+    let title = if session.title.trim().is_empty() {
+        "Wobble Chat".to_string()
+    } else {
+        session.title.trim().to_string()
+    };
+    let mut out = format!("# {title}\n\n");
+    out.push_str(&format!(
+        "> Exported from Wobble · {} messages · {}\n\n",
+        session.messages.len(),
+        format_epoch(session.updated_at)
+    ));
+    for m in &session.messages {
+        let role = if m.role == "user" { "User" } else { "Assistant" };
+        out.push_str(&format!("## {role} · {}\n\n", format_epoch(m.created_at)));
+        let mut meta: Vec<String> = Vec::new();
+        if let Some(wf) = m.workflow_name.as_deref().filter(|s| !s.is_empty()) {
+            meta.push(format!("workflow: {wf}"));
+        }
+        if let (Some(p), Some(model)) = (m.provider.as_deref(), m.model.as_deref()) {
+            meta.push(format!("{p} / {model}"));
+        }
+        if m.aborted {
+            meta.push("aborted".into());
+        }
+        if !meta.is_empty() {
+            out.push_str(&format!("_{}_\n\n", meta.join(" · ")));
+        }
+        out.push_str(m.content.trim_end());
+        out.push_str("\n\n");
+        if !m.attachment_names.is_empty() {
+            out.push_str(&format!("**Attachments:** {}\n\n", m.attachment_names.join(", ")));
+        }
+        if !m.tool_calls.is_empty() {
+            out.push_str("**Tool calls:**\n");
+            for t in &m.tool_calls {
+                out.push_str(&format!(
+                    "- `{}` / `{}` — {}{}\n",
+                    t.server_name,
+                    t.tool_name,
+                    t.status,
+                    if t.arguments_preview.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" · args: `{}`", t.arguments_preview.replace('`', "'"))
+                    }
+                ));
+            }
+            out.push('\n');
+        }
+        if !m.sources.is_empty() {
+            out.push_str("**Sources:**\n");
+            for s in &m.sources {
+                match s.page_or_sheet.as_deref().filter(|p| !p.is_empty()) {
+                    Some(loc) => out.push_str(&format!("- {} ({loc})\n", s.label)),
+                    None => out.push_str(&format!("- {}\n", s.label)),
+                }
+            }
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// 내보내기 본문을 만든다. (JSON 비Pro E10, 세션 미존재·빈 세션 E29 — 비Pro는 최근 1세션 뷰 기준)
+pub(crate) fn plan_session_export(
+    store: &ChatSessionsStore,
+    session_id: &str,
+    format: &str,
+    is_pro: bool,
+) -> Result<Vec<u8>, String> {
+    if !matches!(format, "md" | "json") {
+        return Err("E29:EXPORT_INVALID_FORMAT".into());
+    }
+    if format == "json" && !is_pro {
+        return Err("E10:PRO_REQUIRED".into());
+    }
+    let view = project_store(store, is_pro);
+    let session = view
+        .sessions
+        .iter()
+        .find(|s| s.id == session_id.trim())
+        .filter(|s| !s.messages.is_empty())
+        .ok_or_else(|| "E29:EXPORT_EMPTY_SESSION".to_string())?;
+    if format == "md" {
+        Ok(render_session_markdown(session).into_bytes())
+    } else {
+        serde_json::to_vec_pretty(session).map_err(|e| format!("E29:{e}"))
+    }
+}
+
+/// 현재 세션을 Markdown(Free) 또는 JSON(Pro)으로 원자적 저장한다.
+#[tauri::command]
+pub fn export_chat_session(
+    app: AppHandle,
+    session_id: String,
+    format: String,
+    target_path: String,
+) -> Result<(), String> {
+    let result = (|| {
+        let format = format.trim().to_ascii_lowercase();
+        let is_pro = app.state::<EntitlementState>().is_pro();
+        let store = {
+            let path = sessions_path(&app)?;
+            let _lock = CHAT_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            load_store_from(&path)
+        };
+        let bytes = plan_session_export(&store, &session_id, &format, is_pro)?;
+        let target = validate_export_path(&target_path, &format)?;
+        write_bytes_atomic(&target, &bytes)
+    })();
+    crate::error_i18n::localize_result(&app, result)
+}
+
+/// 전체 세션을 JSON으로 일괄 백업한다. (Pro 전용 E10)
+#[tauri::command]
+pub fn export_all_chat_sessions(app: AppHandle, target_path: String) -> Result<(), String> {
+    let result = (|| {
+        if !app.state::<EntitlementState>().is_pro() {
+            return Err("E10:PRO_REQUIRED".to_string());
+        }
+        let target = validate_export_path(&target_path, "json")?;
+        let store = {
+            let path = sessions_path(&app)?;
+            let _lock = CHAT_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            load_store_from(&path)
+        };
+        if store.sessions.iter().all(|s| s.messages.is_empty()) {
+            return Err("E29:EXPORT_EMPTY_SESSION".into());
+        }
+        let bytes = serde_json::to_vec_pretty(&store).map_err(|e| format!("E29:{e}"))?;
+        write_bytes_atomic(&target, &bytes)
+    })();
+    crate::error_i18n::localize_result(&app, result)
 }
 
 #[cfg(test)]
@@ -511,6 +728,69 @@ mod tests {
         // 구버전 파일(플래그 없음)도 기본값 false로 로드
         fs::write(&path, r#"{"version":1,"active_session_id":null,"sessions":[]}"#).unwrap();
         assert!(!load_store_from(&path).skipped_save_non_destructive);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn export_markdown_json_atomic_and_gating_v39() {
+        let mut s = session("x", 50);
+        s.title = "회의 정리".into();
+        s.messages.push(ChatMessageRecord {
+            id: "a1".into(),
+            role: "assistant".into(),
+            content: "요약입니다".into(),
+            created_at: 86_400,
+            provider: Some("openai".into()),
+            model: Some("gpt".into()),
+            sources: vec![SourceCitation {
+                kind: "knowledge_file".into(),
+                label: "spec.pdf".into(),
+                file_path: Some("C:\\kb\\spec.pdf".into()),
+                page_or_sheet: Some("p.2".into()),
+            }],
+            tool_calls: vec![ToolExecutionRecord {
+                call_id: "c1".into(),
+                server_name: "fs".into(),
+                tool_name: "read_file".into(),
+                arguments_preview: "{\"path\":\"a.md\"}".into(),
+                status: "approved".into(),
+                output_preview: Some("ok".into()),
+            }],
+            workflow_name: Some("요약 → 노트 저장".into()),
+            ..Default::default()
+        });
+        let store = upsert_session(ChatSessionsStore::default(), s, true);
+        let md = String::from_utf8(plan_session_export(&store, "x", "md", false).unwrap()).unwrap();
+        assert!(md.starts_with("# 회의 정리\n"));
+        assert!(md.contains("## User · ") && md.contains("## Assistant · 1970-01-02 00:00:00 UTC"));
+        assert!(md.contains("- spec.pdf (p.2)"));
+        assert!(md.contains("`fs` / `read_file` — approved"));
+        assert!(md.contains("workflow: 요약 → 노트 저장"));
+        // JSON은 Pro 전용
+        assert_eq!(plan_session_export(&store, "x", "json", false).unwrap_err(), "E10:PRO_REQUIRED");
+        let json = plan_session_export(&store, "x", "json", true).unwrap();
+        let parsed: ChatSession = serde_json::from_slice(&json).unwrap();
+        assert_eq!(parsed.messages[1].tool_calls[0].tool_name, "read_file");
+        // 빈 세션·미존재 세션·잘못된 형식
+        let empty = upsert_session(ChatSessionsStore::default(), ChatSession { id: "e".into(), ..Default::default() }, true);
+        assert_eq!(plan_session_export(&empty, "e", "md", true).unwrap_err(), "E29:EXPORT_EMPTY_SESSION");
+        assert_eq!(plan_session_export(&store, "nope", "md", true).unwrap_err(), "E29:EXPORT_EMPTY_SESSION");
+        assert_eq!(plan_session_export(&store, "x", "pdf", true).unwrap_err(), "E29:EXPORT_INVALID_FORMAT");
+
+        // 경로 검증 + 원자적 쓰기 (임시 파일 미잔존, 덮어쓰기)
+        let dir = temp_dir("export");
+        assert_eq!(validate_export_path("relative.md", "md").unwrap_err(), "E29:EXPORT_INVALID_PATH");
+        let md_path = dir.join("chat.md");
+        assert_eq!(validate_export_path(&md_path.to_string_lossy(), "json").unwrap_err(), "E29:EXPORT_INVALID_PATH");
+        let target = validate_export_path(&md_path.to_string_lossy(), "md").unwrap();
+        write_bytes_atomic(&target, md.as_bytes()).unwrap();
+        write_bytes_atomic(&target, md.as_bytes()).unwrap();
+        assert_eq!(fs::read_to_string(&target).unwrap(), md);
+        assert!(!sibling_with_suffix(&target, ".tmp").exists());
+        // 쓰기 불가 경로(디렉터리를 파일로 rename)는 E29
+        let as_dir = dir.join("folder.md");
+        fs::create_dir_all(as_dir.join("inner")).unwrap();
+        assert!(write_bytes_atomic(&as_dir, b"x").unwrap_err().starts_with("E29:"));
         let _ = fs::remove_dir_all(&dir);
     }
 

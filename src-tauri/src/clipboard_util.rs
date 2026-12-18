@@ -3,14 +3,24 @@
 /// 클립보드에서 UTF-16 텍스트를 읽어온다.
 /// 텍스트가 없거나 비어 있으면 빈 문자열을 반환한다.
 #[tauri::command]
-pub fn get_clipboard_text() -> Result<String, String> {
-    read_clipboard_text()
+pub fn get_clipboard_text(app: tauri::AppHandle) -> Result<String, String> {
+    // N2: 오류 상세를 현재 UI 언어로 현지화
+    let i18n_app = app.clone();
+    let result = (move || -> Result<String, String> {
+        read_clipboard_text()
+    })();
+    crate::error_i18n::localize_result(&i18n_app, result)
 }
 
 /// 클립보드에 UTF-16 텍스트를 쓴다.
 #[tauri::command]
-pub fn set_clipboard_text(text: String) -> Result<(), String> {
-    write_clipboard_text(&text)
+pub fn set_clipboard_text(app: tauri::AppHandle, text: String) -> Result<(), String> {
+    // N2: 오류 상세를 현재 UI 언어로 현지화
+    let i18n_app = app.clone();
+    let result = (move || -> Result<(), String> {
+        write_clipboard_text(&text)
+    })();
+    crate::error_i18n::localize_result(&i18n_app, result)
 }
 
 #[cfg(target_os = "windows")]

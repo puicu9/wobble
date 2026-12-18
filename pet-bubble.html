@@ -74,6 +74,14 @@
                 <span id="session-switcher-count" class="mono">0/20</span>
                 <span aria-hidden="true">▾</span>
               </button>
+              <button
+                type="button"
+                id="btn-session-export"
+                class="menu-pill-btn"
+                aria-haspopup="menu"
+                aria-expanded="false"
+                aria-controls="export-menu-popover"
+              ></button>
               <button type="button" id="btn-new-chat" class="menu-pill-btn" disabled></button>
               <button type="button" id="quick-note-panel" class="menu-pill-btn" aria-pressed="false">
                 <span id="quick-note-label"></span>
@@ -113,6 +121,22 @@
             <input type="search" id="session-search-input" class="session-search" autocomplete="off" />
             <div id="session-list" class="session-list" role="listbox"></div>
             <div id="session-popover-footer" class="session-popover-footer" hidden></div>
+          </div>
+
+          <!-- V12 세션 내보내기 팝오버 -->
+          <div id="export-menu-popover" class="bubble-popover export-popover" role="menu" hidden>
+            <button type="button" id="btn-export-md" class="export-menu-item" role="menuitem" data-format="md">
+              <span id="export-md-label"></span>
+              <span class="export-fmt-badge mono">.md</span>
+            </button>
+            <button type="button" id="btn-export-json" class="export-menu-item" role="menuitem" data-format="json">
+              <span id="export-json-label"></span>
+              <span class="pro-mini-badge">PRO</span>
+            </button>
+            <button type="button" id="btn-export-all" class="export-menu-item" role="menuitem" data-format="all_json">
+              <span id="export-all-label"></span>
+              <span class="pro-mini-badge">PRO</span>
+            </button>
           </div>
 
           <!-- S-7 웰니스 휴식 알림 배지 (조건부 노출) -->
@@ -221,10 +245,56 @@
               </div>
             </div>
 
+            <!-- V12 /wf 다단계 AX 워크플로우 진행 스테퍼 바 -->
+            <div id="wf-progress-bar" class="wf-progress-bar" role="status" aria-live="polite" hidden>
+              <div class="wf-progress-head">
+                <strong id="wf-progress-title" class="wf-progress-title"></strong>
+                <span id="wf-progress-counter" class="wf-progress-counter mono"></span>
+                <button type="button" id="btn-wf-stop" class="wf-stop-btn"></button>
+              </div>
+              <ol id="wf-stepper" class="wf-stepper"></ol>
+              <div class="wf-bar-track"><div id="wf-bar-fill" class="wf-bar-fill"></div></div>
+            </div>
+
+            <!-- V9 E25 오피스 추출 실패 / 스캔 PDF 경고 배너 -->
+            <div id="office-warn-banner" class="office-warn-banner" role="alert" hidden>
+              <strong id="office-warn-title" class="office-warn-title"></strong>
+              <p id="office-warn-desc" class="office-warn-desc"></p>
+              <div class="office-warn-actions">
+                <button type="button" id="btn-e25-capture" class="office-warn-cta"></button>
+                <button type="button" id="btn-e25-close" class="office-warn-close"></button>
+              </div>
+            </div>
+
             <p class="bubble-placeholder" id="bubble-placeholder"></p>
 
             <!-- 다턴 대화 스레드 -->
             <div id="chat-thread" class="chat-thread" hidden></div>
+
+            <!-- V10 HIL 로컬 MCP 툴 실행 인라인 승인 카드 (안전 포커스: 카드 컨테이너 tabindex="-1") -->
+            <div
+              id="mcp-approval-card"
+              class="mcp-hil-card"
+              role="region"
+              aria-labelledby="mcp-hil-heading"
+              tabindex="-1"
+              hidden
+            >
+              <div class="mcp-hil-head">
+                <strong id="mcp-hil-heading" class="mcp-hil-heading"></strong>
+                <span id="mcp-hil-round" class="mcp-hil-round mono"></span>
+              </div>
+              <div class="mcp-hil-meta">
+                <span id="mcp-hil-server" class="mcp-hil-server"></span>
+                <code id="mcp-hil-tool" class="mcp-hil-tool mono"></code>
+              </div>
+              <pre id="mcp-hil-args" class="mcp-hil-json mono"></pre>
+              <div class="mcp-hil-actions">
+                <button type="button" id="btn-mcp-approve" class="mcp-approve-btn"></button>
+                <button type="button" id="btn-mcp-reject" class="mcp-reject-btn"></button>
+              </div>
+              <p id="mcp-hil-esc-hint" class="mcp-hil-esc-hint"></p>
+            </div>
 
             <div class="bubble-loading" id="bubble-loading" hidden>
               <span class="mini-spinner" aria-hidden="true"></span>
@@ -239,6 +309,7 @@
               <p class="bubble-error-desc" id="bubble-error-desc"></p>
               <div class="bubble-error-actions">
                 <button type="button" id="btn-error-retry" class="error-retry-btn" hidden></button>
+                <button type="button" id="btn-error-mcp-restart" class="error-retry-btn" hidden></button>
                 <button type="button" id="btn-error-settings" class="error-settings-btn" hidden></button>
               </div>
             </div>
@@ -263,10 +334,27 @@
           <!-- V4 슬래시(/) 명령 팔레트 -->
           <div id="slash-palette" class="slash-palette" role="listbox" hidden></div>
 
+          <!-- V11 비침습 음성(STT) 녹음/전사 바 -->
+          <div id="voice-record-bar" class="voice-record-bar" role="status" data-state="recording" hidden>
+            <div class="voice-rec-left">
+              <span class="voice-rec-dot" aria-hidden="true"></span>
+              <span id="voice-rec-label" class="voice-rec-label"></span>
+              <span id="voice-rec-timer" class="voice-rec-timer mono">00:00 / 01:00</span>
+              <div class="voice-wave" id="voice-wave" aria-hidden="true">
+                <span></span><span></span><span></span><span></span><span></span><span></span><span></span>
+              </div>
+              <span id="voice-rec-provider-tag" class="voice-rec-provider-tag"></span>
+            </div>
+            <div class="voice-rec-actions">
+              <button type="button" id="btn-voice-stop" class="voice-stop-btn"></button>
+              <button type="button" id="btn-voice-cancel" class="voice-cancel-btn"></button>
+            </div>
+          </div>
+
           <!-- V1 첨부 칩 바 -->
           <div id="attachment-chip-bar" class="attachment-chip-bar" hidden></div>
 
-          <!-- 하단 다중 줄 입력창 + 화면/파일/지식 토글 + 전송/중지 -->
+          <!-- 하단 다중 줄 입력창 + 화면/파일/지식/MCP/음성 토글 + 전송/중지 -->
           <form class="bubble-input-bar" id="bubble-form">
             <button type="button" id="btn-attach-screen" class="attach-btn" aria-pressed="false">
               <span aria-hidden="true">📷</span>
@@ -277,6 +365,10 @@
             <button type="button" id="btn-attach-knowledge" class="attach-btn" aria-pressed="false">
               <span aria-hidden="true">📚</span>
             </button>
+            <button type="button" id="btn-attach-mcp" class="attach-btn attach-mcp-btn" aria-pressed="false">
+              <span aria-hidden="true">🧰</span>
+              <span id="mcp-active-count" class="attach-badge-dot" hidden>0</span>
+            </button>
             <textarea
               id="bubble-prompt-input"
               rows="1"
@@ -286,6 +378,9 @@
               aria-controls="slash-palette"
               aria-activedescendant=""
             ></textarea>
+            <button type="button" id="btn-voice-record" class="attach-btn voice-mic-btn" aria-pressed="false">
+              <span aria-hidden="true">🎙</span>
+            </button>
             <button type="submit" id="btn-send" class="send-btn"></button>
             <button type="button" id="btn-stop" class="stop-btn" hidden></button>
           </form>

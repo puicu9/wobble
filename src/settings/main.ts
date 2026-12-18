@@ -16,6 +16,7 @@ import {
   toast,
 } from "../shared/feedback";
 import { applydomi18n, charlabel, setresolvedlang, t, type I18nKey } from "../shared/i18n";
+import { renderSafeInlineRichText, replaceWithSvg } from "../shared/safe-dom";
 import {
   formatoutputs,
   getsettings,
@@ -83,24 +84,47 @@ function switchtab(tab: TabName) {
 }
 
 function rendershapecards() {
-  shapecardsel.innerHTML = SHAPES.map(
-    ({ id, key }) =>
-      `<label class="option-card"><input type="radio" name="cursor_shape" value="${id}" /><span class="thumb">${rendershape({
+  const frag = document.createDocumentFragment();
+  for (const { id, key } of SHAPES) {
+    const label = document.createElement("label");
+    label.className = "option-card";
+    const input = document.createElement("input");
+    input.type = "radio";
+    input.name = "cursor_shape";
+    input.value = id;
+    const thumb = document.createElement("span");
+    thumb.className = "thumb";
+    replaceWithSvg(
+      thumb,
+      rendershape({
         cursor_shape: id,
         fill_color: "#ffc800",
         fill_opacity: 0.35,
         stroke_color: "#ff9800",
         stroke_width: 8,
-      })}</span><span>${t(key)}</span></label>`,
-  ).join("");
+      }),
+    );
+    const span = document.createElement("span");
+    span.textContent = t(key);
+    label.append(input, thumb, span);
+    frag.append(label);
+  }
+  shapecardsel.replaceChildren(frag);
   if (previewcursor) fillform(previewcursor);
 }
 
 function rendercharacterstrip() {
-  characterstripel.innerHTML = CHARACTERS.map(({ id, name }) => {
+  const frag = document.createDocumentFragment();
+  for (const { id, name } of CHARACTERS) {
     const label = charlabel(id, name);
-    return `<img src="${characterurl(id)}" alt="${label}" title="${label}" draggable="false" />`;
-  }).join("");
+    const img = document.createElement("img");
+    img.src = characterurl(id);
+    img.alt = label;
+    img.title = label;
+    img.draggable = false;
+    frag.append(img);
+  }
+  characterstripel.replaceChildren(frag);
 }
 
 rendercharacterstrip();
@@ -265,7 +289,7 @@ function render() {
   form.querySelectorAll<HTMLButtonElement>("[data-emoji]").forEach((button) => {
     button.setAttribute("aria-pressed", String(button.dataset.emoji === trimmedemoji));
   });
-  emojinoteel.innerHTML = trimmedemoji ? t("emoji_note_default") : t("emoji_note_empty");
+  renderSafeInlineRichText(emojinoteel, trimmedemoji ? t("emoji_note_default") : t("emoji_note_empty"));
 
   if (!previewcursor.image_file) {
     renderfilechip(filechipel, {

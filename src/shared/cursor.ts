@@ -1,6 +1,7 @@
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { appDataDir, join } from "@tauri-apps/api/path";
 import { CHARACTERS, characterurl, iscycling } from "./characters";
+import { createSvgElement, replaceWithSvg } from "./safe-dom";
 import type { AppSettings } from "./settings";
 
 let cursordir: Promise<string> | undefined;
@@ -9,11 +10,6 @@ let cursordir: Promise<string> | undefined;
 export async function imageurl(file: string): Promise<string> {
   if (!cursordir) cursordir = appDataDir().then((dir) => join(dir, "cursors"));
   return convertFileSrc(await join(await cursordir, file));
-}
-
-/** HTML 특수문자 이스케이프 */
-function escapehtml(value: string): string {
-  return value.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 }
 
 /** 도형 모드 SVG (viewBox 중심 50,50이 실제 커서 위치, 설정 도형 카드 썸네일과 공용) */
@@ -49,24 +45,44 @@ export function renderdefaultring(): string {
   });
 }
 
-/** 설정값으로 커서 마크업을 만든다. (도형 / 이모지(고정·순환) / 이미지 모드) */
-async function rendercursor(s: AppSettings, character: string): Promise<string> {
+/** 설정값으로 커서 DOM 노드를 만든다. (도형 / 이모지(고정·순환) / 이미지 모드) */
+async function rendercursornode(s: AppSettings, character: string): Promise<Node> {
   if (iscycling(s)) {
-    return `<img src="${characterurl(character)}" alt="" draggable="false" />`;
+    const img = document.createElement("img");
+    img.src = characterurl(character);
+    img.alt = "";
+    img.draggable = false;
+    return img;
   }
   if (s.cursor_mode === "emoji") {
     const emoji = s.emoji.trim() || "🐶";
-    return (
-      `<svg viewBox="0 0 100 100" overflow="visible">` +
-      `<text x="50" y="50" font-size="80" text-anchor="middle" dominant-baseline="central">` +
-      `${escapehtml(emoji)}</text></svg>`
-    );
+    const svg = createSvgElement("svg", { viewBox: "0 0 100 100", overflow: "visible" });
+    const text = createSvgElement("text", {
+      x: "50",
+      y: "50",
+      "font-size": "80",
+      "text-anchor": "middle",
+      "dominant-baseline": "central",
+    });
+    text.textContent = emoji;
+    svg.append(text);
+    return svg;
   }
   if (s.cursor_mode === "image") {
-    if (!s.image_file) return renderdefaultring();
-    return `<img src="${await imageurl(s.image_file)}" alt="" draggable="false" />`;
+    if (!s.image_file) {
+      const host = document.createElement("span");
+      replaceWithSvg(host, renderdefaultring());
+      return host.firstChild ?? document.createTextNode("");
+    }
+    const img = document.createElement("img");
+    img.src = await imageurl(s.image_file);
+    img.alt = "";
+    img.draggable = false;
+    return img;
   }
-  return rendershape(s);
+  const host = document.createElement("span");
+  replaceWithSvg(host, rendershape(s));
+  return host.firstChild ?? document.createTextNode("");
 }
 
 const applyseq = new WeakMap<HTMLElement, number>();
@@ -84,10 +100,10 @@ export async function applycursor(
   const seq = (applyseq.get(el) ?? 0) + 1;
   applyseq.set(el, seq);
 
-  const markup = await rendercursor(s, character);
+  const node = await rendercursornode(s, character);
   if (applyseq.get(el) !== seq) return;
 
-  el.innerHTML = markup;
+  el.replaceChildren(node);
   el.style.setProperty("--cursor-size", `${s.cursor_size}px`);
   const usecenter = s.cursor_mode === "shape" || (s.cursor_mode === "image" && !s.image_file);
   el.dataset.hotspot = usecenter ? "center" : s.hotspot;
@@ -98,7 +114,7 @@ export async function applycursor(
       "error",
       () => {
         if (applyseq.get(el) !== seq) return;
-        el.innerHTML = renderdefaultring();
+        replaceWithSvg(el, renderdefaultring());
         el.dataset.hotspot = "center";
         onimageerror?.();
       },

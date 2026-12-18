@@ -3,11 +3,14 @@ mod app_icon;
 mod chat_sessions;
 mod clipboard_util;
 mod dpapi;
+mod error_i18n;
 mod ed25519;
 mod fullscreen;
 mod images;
 mod license;
+mod mcp;
 mod mouse;
+mod office_doc;
 mod overlay;
 mod pet;
 mod pomodoro;
@@ -20,6 +23,7 @@ mod single_instance;
 mod spotlight;
 mod system_cursor;
 mod tray;
+mod voice;
 
 use std::sync::Mutex;
 
@@ -34,6 +38,8 @@ static REGISTERED_BUBBLE_SHORTCUT: Mutex<Option<String>> = Mutex::new(None);
 static REGISTERED_GHOST_SHORTCUT: Mutex<Option<String>> = Mutex::new(None);
 /// 현재 등록된 전역 클립보드 AX 단축키 (동적 재등록·해제용)
 static REGISTERED_QUICK_CLIPBOARD_SHORTCUT: Mutex<Option<String>> = Mutex::new(None);
+/// v0.6 F44: 현재 등록된 전역 음성 입력 단축키 (Pro 전용, 동적 재등록·해제용)
+static REGISTERED_VOICE_SHORTCUT: Mutex<Option<String>> = Mutex::new(None);
 
 /// `quick-clipboard-ax` 이벤트 페이로드 (N3: 리스너 등록 전 유실 대비 id 포함)
 #[derive(Debug, Clone, serde::Serialize, PartialEq)]
@@ -77,6 +83,102 @@ fn now_unix_ms() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+/// v0.6 F44: `quick-voice-input` 이벤트 페이로드 (Pro 전역 음성 단축키 발동)
+#[derive(Debug, Clone, serde::Serialize, PartialEq)]
+pub struct QuickVoiceInputPayload {
+    /// 단조 증가 dedup 키
+    pub id: u64,
+    /// 발생 시각 (UNIX ms, 15초 TTL)
+    pub created_at_ms: u64,
+}
+
+/// v0.6 F44: 말풍선 리스너 등록 전 음성 단축키 이벤트 유실 방지용 1슬롯 버퍼 (`PendingQuickClipboardAx`와 동일 구조)
+#[derive(Default)]
+pub struct PendingQuickVoiceInput(Mutex<Option<QuickVoiceInputPayload>>);
+
+impl PendingQuickVoiceInput {
+    /// 새 페이로드로 슬롯을 덮어쓴다. (1슬롯)
+    fn store(&self, payload: QuickVoiceInputPayload) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(payload);
+    }
+
+    /// 1회 소비하되 `max_age_ms`보다 오래된 페이로드는 버린다.
+    fn take_fresh(&self, now_ms: u64, max_age_ms: u64) -> Option<QuickVoiceInputPayload> {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+            .filter(|p| now_ms.saturating_sub(p.created_at_ms) <= max_age_ms)
+    }
+}
+
+/// 음성 단축키 버퍼 유효 시간 (15초)
+const QUICK_VOICE_INPUT_MAX_AGE_MS: u64 = 15_000;
+/// 음성 단축키 이벤트 id 발급기
+static QUICK_VOICE_INPUT_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// 리스너 등록 직후 1회 호출: 아직 소비되지 않은 음성 단축키 페이로드를 꺼낸다. (F44)
+#[tauri::command]
+fn take_pending_quick_voice_input(
+    pending: tauri::State<'_, PendingQuickVoiceInput>,
+) -> Option<QuickVoiceInputPayload> {
+    pending.take_fresh(now_unix_ms(), QUICK_VOICE_INPUT_MAX_AGE_MS)
+}
+
+/// 음성 단축키 발동 처리: 말풍선을 열고 `quick-voice-input` 이벤트로 녹음 시작을 요청한다.
+/// (마이크는 프론트가 사용자 단축키 입력 직후에만 활성화 — 상시 감시 없음, V38)
+fn handle_quick_voice(handle: &tauri::AppHandle) {
+    let is_pro = handle
+        .try_state::<license::EntitlementState>()
+        .map(|e| e.is_pro())
+        .unwrap_or(false);
+    if !is_pro {
+        return;
+    }
+    let _ = pet::show_bubble_window(handle);
+    let payload = QuickVoiceInputPayload {
+        id: QUICK_VOICE_INPUT_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1,
+        created_at_ms: now_unix_ms(),
+    };
+    if let Some(pending) = handle.try_state::<PendingQuickVoiceInput>() {
+        pending.store(payload.clone());
+    }
+    let _ = handle.emit_to("pet-bubble", "quick-voice-input", payload);
+}
+
+/// `AiSettings.voice.voice_shortcut` 기반으로 전역 음성 입력 단축키를 등록하거나 해제한다. (Pro 전용 — 비Pro는 ""로 호출)
+pub fn register_voice_shortcut(app: &tauri::AppHandle, shortcut: &str) -> Result<(), String> {
+    let trimmed = shortcut.trim();
+    if settings::is_reserved_global_shortcut(trimmed) {
+        return Err("E19:SHORTCUT_RESERVED".into());
+    }
+    let manager = app.global_shortcut();
+    if let Some(previous) = REGISTERED_VOICE_SHORTCUT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()
+    {
+        let _ = manager.unregister(previous.as_str());
+    }
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    manager
+        .on_shortcut(trimmed, move |app, _shortcut, event| {
+            if event.state == ShortcutState::Pressed {
+                let handle = app.clone();
+                let _ = app.run_on_main_thread(move || {
+                    handle_quick_voice(&handle);
+                });
+            }
+        })
+        .map_err(|e| e.to_string())?;
+    *REGISTERED_VOICE_SHORTCUT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = Some(trimmed.to_string());
+    Ok(())
 }
 
 /// 클립보드 AX 이벤트 id 발급기
@@ -237,8 +339,10 @@ pub fn run() {
         .plugin(tauri_plugin_store::Builder::new().build())
         .manage(guard_state)
         .manage(PendingQuickClipboardAx::default())
+        .manage(PendingQuickVoiceInput::default())
         .invoke_handler(tauri::generate_handler![
             take_pending_quick_clipboard_ax,
+            take_pending_quick_voice_input,
             settings::get_settings,
             settings::get_runtime_settings,
             settings::save_settings,
@@ -275,6 +379,15 @@ pub fn run() {
             chat_sessions::save_chat_session,
             chat_sessions::delete_chat_session,
             chat_sessions::clear_chat_sessions,
+            chat_sessions::export_chat_session,
+            chat_sessions::export_all_chat_sessions,
+            office_doc::reindex_knowledge_folders,
+            office_doc::get_knowledge_index_summary,
+            mcp::test_mcp_server,
+            mcp::restart_mcp_server,
+            mcp::respond_mcp_tool_approval,
+            mcp::respond_mcp_tool_secret_decision,
+            voice::transcribe_voice_audio,
             ai::test_ai_connection,
             ai::list_ai_models,
             ai::append_note_to_file,
@@ -328,6 +441,7 @@ pub fn run() {
             let bubble_shortcut = ai_loaded.bubble_shortcut.clone();
             let ghost_shortcut = ai_loaded.ghost_shortcut.clone();
             let quick_clipboard_shortcut = ai_loaded.quick_clipboard_shortcut.clone();
+            let voice_shortcut_saved = ai_loaded.voice.voice_shortcut.clone();
             let settings_state = settings::SettingsState::new(
                 loaded,
                 pet_loaded,
@@ -376,6 +490,31 @@ pub fn run() {
                 register_quick_clipboard_shortcut(app.handle(), &quick_clipboard_shortcut)
             {
                 eprintln!("클립보드 AX 단축키({quick_clipboard_shortcut}) 등록 실패: {e}");
+            }
+            // v0.6 F44: 전역 음성 입력 단축키 등록 (Pro 전용 — 비Pro는 해제 상태로 투영, V30)
+            let voice_shortcut = if app.state::<license::EntitlementState>().is_pro() {
+                voice_shortcut_saved
+            } else {
+                String::new()
+            };
+            if let Err(e) = register_voice_shortcut(app.handle(), &voice_shortcut) {
+                eprintln!("음성 입력 단축키({voice_shortcut}) 등록 실패: {e}");
+            }
+            // 엔타이틀먼트 변경(체험 시작·활성화·해제) 시 음성 단축키를 Pro 여부에 맞춰 재투영 (V30)
+            {
+                use tauri::Listener;
+                let handle = app.handle().clone();
+                app.listen_any("entitlement-changed", move |_| {
+                    let h = handle.clone();
+                    let _ = handle.run_on_main_thread(move || {
+                        let is_pro = h.state::<license::EntitlementState>().is_pro();
+                        let saved = h.state::<settings::SettingsState>().ai_settings().voice.voice_shortcut;
+                        let target = if is_pro { saved } else { String::new() };
+                        if let Err(e) = register_voice_shortcut(&h, &target) {
+                            eprintln!("음성 입력 단축키({target}) 재등록 실패: {e}");
+                        }
+                    });
+                });
             }
             // 스포트라이트 단축키 등록 및 추적 스레드 시작
             spotlight::init(app.handle())?;
@@ -437,6 +576,8 @@ pub fn run() {
         .run(|app, event| {
             // 앱 종료 시 숨겨 둔 실제 커서·스포트라이트 단축키·단일 인스턴스 핸들을 반드시 정리
             if let tauri::RunEvent::Exit = event {
+                // v0.6 F43: 실행 중인 MCP 자식 프로세스를 모두 kill + wait (고아 프로세스 0건)
+                mcp::shutdown_all();
                 system_cursor::restore();
                 spotlight::cleanup(app);
                 if let Some(guard_state) = app.try_state::<InstanceGuardState>() {
@@ -487,5 +628,23 @@ mod tests {
         pending.store(third);
         assert_eq!(pending.take_fresh(3_001 + QUICK_CLIPBOARD_AX_MAX_AGE_MS, QUICK_CLIPBOARD_AX_MAX_AGE_MS), None);
         assert_eq!(pending.take(), None);
+    }
+
+    #[test]
+    fn pending_quick_voice_input_one_slot_ttl_v38() {
+        let pending = PendingQuickVoiceInput::default();
+        assert_eq!(pending.take_fresh(0, QUICK_VOICE_INPUT_MAX_AGE_MS), None);
+        let a = QuickVoiceInputPayload { id: 1, created_at_ms: 1_000 };
+        let b = QuickVoiceInputPayload { id: 2, created_at_ms: 2_000 };
+        // 1슬롯: 최신 1건만 유지, 1회 소비 후 None
+        pending.store(a);
+        pending.store(b.clone());
+        assert_eq!(pending.take_fresh(2_000 + QUICK_VOICE_INPUT_MAX_AGE_MS, QUICK_VOICE_INPUT_MAX_AGE_MS), Some(b.clone()));
+        assert_eq!(pending.take_fresh(2_000, QUICK_VOICE_INPUT_MAX_AGE_MS), None);
+        // 15초 TTL 만료 시 버려지고 슬롯도 비워진다
+        pending.store(b);
+        assert_eq!(pending.take_fresh(2_001 + QUICK_VOICE_INPUT_MAX_AGE_MS, QUICK_VOICE_INPUT_MAX_AGE_MS), None);
+        assert_eq!(pending.take_fresh(2_000, QUICK_VOICE_INPUT_MAX_AGE_MS), None);
+        assert_eq!(QUICK_VOICE_INPUT_MAX_AGE_MS, 15_000);
     }
 }
